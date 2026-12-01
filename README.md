@@ -1,3 +1,40 @@
 # ModuleFramework
 
 Shared module infrastructure for EVETool. Project-wide documentation is maintained in [EVEToolProject/master](https://github.com/EVEToolProject/master).
+
+## Build
+
+Build with CMake 3.20 or later and a C++20 compiler on Linux or WSL with glibc.
+
+```sh
+cmake -S . -B build
+cmake --build build
+```
+
+`ModuleFramework::Interfaces` provides the module ABI and
+`ModuleFramework::Core` provides the shared host implementation. Plugins that
+only implement the module contract link the interface target.
+
+## Plugin and consumer contracts
+
+A plugin provides the three C-linkage entry points declared in
+`ModuleFramework/Module.hpp`. Metadata must remain valid while the library is
+open. Discovery opens and closes each candidate to read metadata, so plugin
+initialization belongs in the create entry point. The module owns the objects
+it returns from `findExport` and keeps them alive until destruction.
+
+The manager scans the default directory first, then any directories listed in
+the optional config file. Use one path per line. Relative paths are resolved
+from the file's directory. Blank lines and lines starting with `#` are ignored.
+Discovery keeps the first candidate for each module ID.
+
+Run manager operations and visits on a single owning thread. Consumers declare
+their required version and acquire an interface with a cleanup callback.
+A move-only `Export` allows access through `visit` while the library is loaded.
+Use the interface and any borrowed values within that visit. If a host toolkit
+retains a widget from a visit, keep the corresponding export until the widget
+is detached. Cleanup callbacks detach consumers and reset their exports.
+Keep the cleanup context alive while its export is held. Unload can be retried
+if a consumer retains an export, a visit is active, or the library remains
+mapped. For GCC-built plugins, compile with `-fno-gnu-unique` to avoid
+loader pinning from GNU unique symbols.
