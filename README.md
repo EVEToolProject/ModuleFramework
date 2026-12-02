@@ -17,10 +17,13 @@ only implement the module contract link the interface target.
 
 ## Plugin and consumer contracts
 
-A plugin provides the three C-linkage entry points declared in
-`ModuleFramework/Module.hpp`. Metadata must remain valid while the library is
-open. Discovery locates the registered library by filename without opening it.
-The manager reads metadata at load time and checks the registered ID.
+A plugin defines `MODULE_FRAMEWORK_IDENTITY("ModuleId", major, minor)` exactly
+once in its C++ source and provides the two C-linkage creation/destruction
+entry points in `ModuleFramework/Module.hpp`. Linux stores the ID and version
+in a retained, allocated ELF note. Discovery locates the registered library
+by filename and reads its identity and version without opening it. The
+manager checks compatibility before loading; the actual loaded note is
+also verified before module creation.
 Plugin initialization belongs in the create entry point. The module owns the objects
 it returns from `findExport` and keeps them alive until destruction.
 
@@ -31,16 +34,18 @@ in priority order. On Linux, discovery checks lib<ID>.so in each directory.
 Optional configuration files list one directory per line; relative paths are
 resolved from the file's directory. Blank lines and comments are ignored.
 Loading rechecks discovery, validates metadata, and never reopens a still-mapped
-library. The status flags Found, Opened, and NotMapped describe the library;
-the module object is distinct from its handle. Discovery stores a canonical
-absolute path, which is also used for loading. Linux compares only the basename
-of that path against names reported by the dynamic loader. This needs no file
-identity or mapping snapshot and supports managed symlinks. The previous path
-is retained until its filename is confirmed unmapped. A matching basename
-blocks loading even when another directory contains the file. An unknown
-mapping status also blocks loading and is reported separately. External loads
-under different basenames or loader namespaces are outside the supported
-contract. Call shutdown on the owning
+library. The status flags Found, Opened, and NotMapped are independent:
+absence in memory can be checked even without a discovered file.
+`DynamicLibrary::Load` checks the module ID against loaded ELF notes before
+calling its private `open`; the version is ignored for this mapping check.
+Discovery resolves a canonical path and reads metadata from its ELF program
+headers. The loader scan reads only notes inside readable load segments;
+it does not access filenames or the filesystem. A mapped ID or a failed scan
+blocks loading. The same ID under another name also blocks loading, while
+unrelated libraries with the same filename do not. Separate loader namespaces,
+concurrent unmanaged loading, and replacing the binary during a load operation
+are outside the contract. Use glibc 2.35 or newer and a GNU-compatible
+assembler/linker supporting SHF_GNU_RETAIN. Call shutdown on the owning
 thread before destroying host consumer contexts.
 
 Run manager operations and visits on a single owning thread. Consumers declare

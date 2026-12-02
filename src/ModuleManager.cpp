@@ -30,7 +30,6 @@ struct RegisteredModule
 
     std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native;
     ModuleFramework::Detail::DynamicLibrary library;
-    std::optional<ModuleFramework::Version> version;
     decltype(&::module_framework_destroy_v1) destroy = nullptr;
     ModuleFramework::Module* instance = nullptr;
     std::vector<std::weak_ptr<ModuleFramework::Detail::ExportEntry>> exports;
@@ -69,14 +68,6 @@ public:
 private:
     ModuleFramework::Detail::RegisteredModule& module;
 };
-
-const ModuleFramework::Metadata* readMetadata(ModuleFramework::Detail::DynamicLibrary& library)
-{
-    const auto metadata = library.function<decltype(&::module_framework_metadata_v1)>(
-        "module_framework_metadata_v1");
-    const auto* info = metadata ? metadata() : nullptr;
-    return info && info->id && *info->id ? info : nullptr;
-}
 
 bool validId(std::string_view id) noexcept
 {
@@ -197,7 +188,7 @@ std::vector<ModuleFramework::ModuleInfo> ModuleFramework::ModuleManager::modules
     {
         std::string error;
         const auto status = module->library.status(error);
-        modules.push_back({id, module->version, module->library.path(), status, std::move(error)});
+        modules.push_back({id, module->library.version(), module->library.path(), status, std::move(error)});
     }
     return modules;
 }
@@ -221,22 +212,22 @@ ModuleFramework::Result ModuleFramework::ModuleManager::load(
     auto& module = *found->second;
     if (module.changing || module.instance)
         return {false, "The module is already loaded or busy."};
-    std::string error;
-    const auto status = module.library.status(error);
-    if (!error.empty())
-        return {false, std::move(error)};
-    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Opened))
-        return {false, "The previous library handle is still open; retry Unload."};
-    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Found)
-        && !ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
-        return {false, "The previous library is still mapped by the dynamic loader."};
-
     module.changing = true;
-    module.version.reset();
-    if (!module.library.discover(this->state->directories) || !module.library.open())
+    if (!module.library.discover(this->state->directories))
     {
         module.changing = false;
         return {false, module.library.error()};
+    }
+    if (required && !ModuleFramework::isCompatible(*module.library.version(), *required))
+    {
+        module.changing = false;
+        return {false, "The module version is incompatible."};
+    }
+    std::string error;
+    if (!module.library.Load(&error))
+    {
+        module.changing = false;
+        return {false, std::move(error)};
     }
 
     const auto fail = [&module](std::string message) {
@@ -248,22 +239,13 @@ ModuleFramework::Result ModuleFramework::ModuleManager::load(
             const auto status = module.library.status(error);
             if (!error.empty())
                 message += " Mapping check failed: " + error;
-            else if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Found)
-                && !ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
+            else if (!ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
                 message += " The library is still mapped by the dynamic loader.";
         }
         module.destroy = nullptr;
         module.changing = false;
         return ModuleFramework::Result{false, std::move(message)};
     };
-
-    const auto* metadata = ::readMetadata(module.library);
-    if (!metadata || found->first != metadata->id)
-        return fail("The binary's module identity does not match registration.");
-
-    module.version = metadata->version;
-    if (required && !ModuleFramework::isCompatible(*module.version, *required))
-        return fail("The module version is incompatible.");
 
     const auto create = module.library.function<decltype(&::module_framework_create_v1)>(
         "module_framework_create_v1");
@@ -314,8 +296,7 @@ ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::string_view 
     const auto status = module.library.status(error);
     if (!error.empty())
         return {false, std::move(error)};
-    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Found)
-        && !ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
+    if (!ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
         return {false, "The library is still mapped by the dynamic loader."};
     return {true, "Unloaded."};
 }
@@ -336,8 +317,8 @@ std::shared_ptr<ModuleFramework::Detail::ExportEntry> ModuleFramework::ModuleMan
         return {};
 
     const auto& module = found->second;
-    if (module->changing || !module->instance || !module->version
-        || !ModuleFramework::isCompatible(*module->version, required))
+    if (module->changing || !module->instance || !module->library.version()
+        || !ModuleFramework::isCompatible(*module->library.version(), required))
         return {};
 
     const ::ActiveCall call(*module);

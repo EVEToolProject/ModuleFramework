@@ -66,6 +66,19 @@ public:
         return !this->mapped;
     }
 
+    std::optional<ModuleFramework::Metadata> readMetadata(
+        const std::filesystem::path&, std::string& error) const override
+    {
+        error.clear();
+        return ModuleFramework::Metadata{"TestModule", {1, 0}};
+    }
+
+    std::optional<ModuleFramework::Metadata> readMetadata(void*, std::string& error) const override
+    {
+        error.clear();
+        return ModuleFramework::Metadata{"TestModule", {1, 0}};
+    }
+
     int openCalls = 0;
     int closeCalls = 0;
     int symbolCalls = 0;
@@ -87,32 +100,30 @@ bool testMock(const std::filesystem::path& directory)
     const auto opened = found | ModuleFramework::LibraryStatus::Opened;
     std::string error;
 
-    if (!::check(library.status(error) == ModuleFramework::LibraryStatus::None, "initial status")
+    if (!::check(library.status(error) == ModuleFramework::LibraryStatus::NotMapped, "initial status")
         || !::check(!library.function<void (*)()>("missing") && native.symbolCalls == 0, "closed symbol lookup")
         || !::check(library.discover({directory}) && library.status(error) == unmapped, "discovery"))
         return false;
 
     native.mapped = true;
-    const auto path = library.path();
     if (!::check(library.status(error) == found, "mapping before first open")
-        || !::check(!library.open() && native.openCalls == 0, "reject external mapping")
-        || !::check(!library.discover({}) && library.path() == path, "preserve mapped path")
+        || !::check(!library.Load(&error) && !error.empty() && native.openCalls == 0, "reject external mapping")
         || !::check(library.close() && native.closeCalls == 0 && library.error().empty(), "no owned handle to close"))
         return false;
     native.mapped = false;
     native.failStatus = true;
     if (!::check(library.status(error) == found && error == "mapping check failed" && library.error().empty(), "status error is separate")
-        || !::check(!library.open() && native.openCalls == 0 && library.error() == "mapping check failed", "failed status blocks open")
-        || !::check(!library.discover({}) && library.path() == path, "failed status preserves path"))
+        || !::check(!library.Load(&error) && native.openCalls == 0 && error == "mapping check failed" && library.error() == error, "failed status blocks open")
+)
         return false;
     native.failStatus = false;
 
     native.failOpen = true;
-    if (!::check(!library.open() && library.status(error) == unmapped && library.error() == "open failed", "failed open"))
+    if (!::check(!library.Load() && library.status(error) == unmapped && library.error() == "open failed", "failed open"))
         return false;
     native.failOpen = false;
-    if (!::check(library.open() && library.status(error) == opened && library.error().empty(), "successful open")
-        || !::check(!library.open() && library.status(error) == opened && native.openCalls == 2, "repeat open")
+    if (!::check(library.Load(&error) && library.status(error) == opened && library.error().empty(), "successful open")
+        || !::check(!library.Load() && library.status(error) == opened && native.openCalls == 2, "repeat open")
         || !::check(!library.function<void (*)()>("missing") && library.error() == "symbol failed", "symbol error"))
         return false;
 
@@ -125,47 +136,60 @@ bool testMock(const std::filesystem::path& directory)
         || !::check(library.status(error) == found && error == "mapping check failed", "status after close"))
         return false;
     native.failStatus = false;
-    if (!::check(library.open(), "reopen after status recovery"))
+    if (!::check(library.Load(), "reopen after status recovery"))
         return false;
     native.mapped = true;
     if (!::check(library.close() && library.status(error) == found
         && library.error().empty(), "successful close with retained mapping")
-        || !::check(!library.open() && native.openCalls == 3, "reject mapped reopen"))
+        || !::check(!library.Load() && native.openCalls == 3, "reject mapped reopen"))
         return false;
 
     native.mapped = false;
-    return ::check(library.status(error) == unmapped && library.open() && library.close(), "reopen after unmapping");
+    return ::check(library.status(error) == unmapped && library.Load() && library.close(), "reopen after unmapping");
 }
 
-bool testFilename(const std::filesystem::path& directory)
+bool testIdentity(const std::filesystem::path& directory)
 {
     ModuleFramework::Detail::LinuxNativeLibrary native;
     std::string error;
-    if (!::check(!native.isNotMapped("", error) && !error.empty(), "invalid filename")
-        || !::check(!native.isNotMapped("dir/libTestModule.so", error) && !error.empty(), "reject full path")
-        || !::check(native.isNotMapped("libTestModule.so", error) && error.empty(), "initially unmapped"))
+    if (!::check(!native.isNotMapped("", error) && !error.empty(), "invalid ID")
+        || !::check(native.isNotMapped("TestModule", error) && error.empty(), "initially unmapped"))
+        return false;
+
+    const auto target = directory / "libTestModule.so";
+    const auto metadata = native.readMetadata(target, error);
+    if (!::check(metadata && metadata->id == "TestModule" && metadata->version.major == 1
+        && metadata->version.minor == 0 && error.empty(), "metadata before dlopen"))
         return false;
 
     std::error_code filesystemError;
-    const auto temporary = directory / "filename-test";
+    const auto temporary = directory / "identity-test";
     if (!std::filesystem::create_directory(temporary, filesystemError))
         return ::check(false, "create isolated test directory");
 
-    const auto target = std::filesystem::canonical(directory / "libTestModule.so", filesystemError);
-    std::filesystem::create_symlink(target, temporary / "libAlias.so", filesystemError);
-    const bool copied = !filesystemError && std::filesystem::copy_file(
-        target, temporary / "libTestModule.so", filesystemError);
+    const auto renamed = temporary / "renamed.so";
+    const bool copied = std::filesystem::copy_file(target, renamed, filesystemError);
+    auto* external = copied ? ::dlopen(renamed.c_str(), RTLD_NOW | RTLD_LOCAL) : nullptr;
+    ModuleFramework::Detail::DynamicLibrary library(native, "TestModule");
+    const bool blocked = ::check(external != nullptr, "load renamed copy")
+        && ::check(library.status(error) == ModuleFramework::LibraryStatus::None && error.empty(), "mapped before discovery")
+        && ::check(library.discover({directory}), "discover while mapped")
+        && ::check(!library.Load(&error) && !error.empty(), "same ID with different filename blocks Load");
+    const bool released = !external || ::dlclose(external) == 0;
 
-    ModuleFramework::Detail::DynamicLibrary alias(native, "Alias");
-    ModuleFramework::Detail::DynamicLibrary collision(native, "TestModule");
-    bool result = ::check(copied && !filesystemError, "prepare symlink and same-name copy")
-        && ::check(alias.discover({temporary}) && alias.path() == target, "canonical symlink discovery")
-        && ::check(alias.open(), "open canonical target")
-        && ::check(!native.isNotMapped("libTestModule.so", error) && error.empty(), "target filename mapped")
-        && ::check(collision.discover({temporary}) && !collision.open(), "same filename collision blocked");
+    std::filesystem::create_symlink(std::filesystem::canonical(target, filesystemError),
+                                    temporary / "libTestModule.so", filesystemError);
+    bool result = blocked && released && !filesystemError
+        && ::check(library.discover({temporary}), "discover through symlink")
+        && ::check(library.Load(&error) && error.empty(), "load through symlink")
+        && ::check(!native.isNotMapped("TestModule", error) && error.empty(), "identity in RAM");
+    result = ::check(library.close(), "close symlink target") && result;
+    result = ::check(native.isNotMapped("TestModule", error) && error.empty(), "identity unmapped") && result;
 
-    result = ::check(alias.close(), "close alias") && result;
-    result = ::check(native.isNotMapped("libTestModule.so", error) && error.empty(), "target filename unmapped") && result;
+    std::filesystem::remove(temporary / "libTestModule.so", filesystemError);
+    std::filesystem::create_symlink(renamed, temporary / "libWrongId.so", filesystemError);
+    ModuleFramework::Detail::DynamicLibrary wrong(native, "WrongId");
+    result = ::check(!wrong.discover({temporary}) && !wrong.error().empty(), "reject wrong identity") && result;
     std::filesystem::remove_all(temporary, filesystemError);
     return result && ::check(!filesystemError, "remove test directory");
 }
@@ -197,6 +221,7 @@ bool testManager(const std::filesystem::path& directory)
         return false;
     if (!::check(manager.searchPaths().size() == 1, "deduplicate paths")
         || !::check(!manager.load("MissingModule").ok, "missing module")
+        || !::check(firstRecord->version && firstRecord->version->major == 1, "version available before load")
         || !::check(!manager.load("TestModule", ModuleFramework::Version{2, 0}).ok, "incompatible version")
         || !::check(manager.load("TestModule", ModuleFramework::Version{1, 0}).ok, "load")
         || !::check(manager.modules().size() == 3, "module registered its dependency"))
@@ -230,7 +255,7 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 1;
     const std::filesystem::path directory(argv[1]);
-    const bool result = ::testMock(directory) && ::testFilename(directory) && ::testManager(directory);
+    const bool result = ::testMock(directory) && ::testIdentity(directory) && ::testManager(directory);
     ModuleFramework::ModuleManager::instance().shutdown();
     return result ? 0 : 1;
 }

@@ -3,9 +3,10 @@
 
 #include <new>
 
+MODULE_FRAMEWORK_IDENTITY("TestModule", 1, 0);
+
 namespace
 {
-constexpr ModuleFramework::Metadata metadata{"TestModule", {1, 0}};
 
 class TestModule final : public ModuleFramework::Module
 {
@@ -15,11 +16,6 @@ public:
         return nullptr;
     }
 };
-}
-
-extern "C" const ModuleFramework::Metadata* module_framework_metadata_v1() noexcept
-{
-    return &::metadata;
 }
 
 extern "C" ModuleFramework::Module* module_framework_create_v1() noexcept

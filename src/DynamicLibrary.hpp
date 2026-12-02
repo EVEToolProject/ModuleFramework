@@ -17,7 +17,7 @@ public:
     ModuleFramework::Detail::DynamicLibrary& operator=(const ModuleFramework::Detail::DynamicLibrary&) = delete;
 
     bool discover(const std::vector<std::filesystem::path>& directories);
-    bool open();
+    bool Load(std::string* error = nullptr);
     bool close();
 
     template<class Function>
@@ -29,13 +29,16 @@ public:
     ModuleFramework::LibraryStatus status(std::string& error) const;
     const std::filesystem::path& path() const noexcept;
     const std::string& error() const noexcept;
+    const std::optional<ModuleFramework::Version>& version() const noexcept;
 
 private:
+    bool open();
     void* symbol(const char* name);
 
     ModuleFramework::Detail::NativeLibrary& native;
     std::string id;
     std::filesystem::path discoveredPath;
+    std::optional<ModuleFramework::Version> discoveredVersion;
     void* handle = nullptr;
     std::string lastError;
 };
