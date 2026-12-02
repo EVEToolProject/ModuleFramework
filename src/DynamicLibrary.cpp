@@ -85,10 +85,10 @@ bool ModuleFramework::Detail::DynamicLibrary::Load(std::string* error)
 {
     bool success = false;
     const auto* address = this->native.findLoadedLibrary(this->id, this->lastError);
-    if (!address && this->lastError.empty())
-        success = this->open();
-    else if (this->lastError.empty())
+    if (address)
         this->lastError = "The module is already mapped.";
+    else if (this->lastError.empty())
+        success = this->open();
 
     if (error)
         *error = this->lastError;

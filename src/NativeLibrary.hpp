@@ -14,6 +14,9 @@ class NativeLibrary
 public:
     virtual ~NativeLibrary() = default;
 
+    // Clear error on success (including no metadata or no matching library);
+    // set a nonempty error on failure, regardless of its previous contents.
+
     virtual void* open(const std::filesystem::path& path, std::string& error) = 0;
     virtual bool close(void* handle, std::string& error) = 0;
     virtual void* symbol(void* handle, const char* name, std::string& error) = 0;
