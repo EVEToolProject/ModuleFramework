@@ -1,6 +1,9 @@
 #pragma once
 
 #include <ModuleFramework/Module.hpp>
+#include <ModuleFramework/LibraryStatus.hpp>
+
+#include <initializer_list>
 
 #include <filesystem>
 #include <functional>
@@ -17,8 +20,9 @@ namespace ModuleFramework
 struct ModuleInfo
 {
     std::string id;
-    ModuleFramework::Version version;
+    std::optional<ModuleFramework::Version> version;
     std::filesystem::path path;
+    ModuleFramework::LibraryStatus status;
 };
 
 struct Result
@@ -74,14 +78,18 @@ private:
 class ModuleManager
 {
 public:
-    explicit ModuleManager(const std::filesystem::path& defaultDirectory,
-                           const std::filesystem::path& configFile = {});
-    ~ModuleManager();
+    static ModuleFramework::ModuleManager& instance();
+
+    bool registerModules(std::initializer_list<std::string_view> ids);
+    void addSearchPath(const std::filesystem::path& path);
+    void addSearchPathsFromConfig(const std::filesystem::path& configFile);
+    const std::vector<std::filesystem::path>& searchPaths() const noexcept;
+    void shutdown();
 
     ModuleManager(const ModuleFramework::ModuleManager&) = delete;
     ModuleFramework::ModuleManager& operator=(const ModuleFramework::ModuleManager&) = delete;
 
-    const std::vector<ModuleFramework::ModuleInfo>& modules() const noexcept;
+    std::vector<ModuleFramework::ModuleInfo> modules() const;
     bool isLoaded(std::string_view id) const noexcept;
     ModuleFramework::Result load(std::string_view id, std::optional<ModuleFramework::Version> required = {});
     ModuleFramework::Result unload(std::string_view id);
@@ -95,6 +103,9 @@ public:
     }
 
 private:
+    ModuleManager();
+    ~ModuleManager();
+
     std::shared_ptr<ModuleFramework::Detail::ExportEntry> acquireExport(
         std::string_view id, ModuleFramework::Version required, const char* interfaceId,
         void (*cleanup)(void*) noexcept, void* context);

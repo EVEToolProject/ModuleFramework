@@ -1,17 +1,23 @@
 #include <ModuleFramework/ModuleManager.hpp>
 
-#include "Library.hpp"
+#include "DynamicLibrary.hpp"
+#include "LinuxNativeLibrary.hpp"
 
 #include <algorithm>
 #include <fstream>
 #include <map>
-#include <set>
+#include <cctype>
 
 namespace ModuleFramework::Detail
 {
-struct LoadedModule
+struct RegisteredModule
 {
-    ~LoadedModule()
+    RegisteredModule(std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native, std::string id)
+        : native(std::move(native)), library(*this->native, std::move(id))
+    {
+    }
+
+    ~RegisteredModule()
     {
         this->destroyInstance();
     }
@@ -22,17 +28,19 @@ struct LoadedModule
             this->destroy(object);
     }
 
-    ModuleFramework::Detail::Library library;
+    std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native;
+    ModuleFramework::Detail::DynamicLibrary library;
+    std::optional<ModuleFramework::Version> version;
     decltype(&::module_framework_destroy_v1) destroy = nullptr;
     ModuleFramework::Module* instance = nullptr;
     std::vector<std::weak_ptr<ModuleFramework::Detail::ExportEntry>> exports;
     std::size_t activeCalls = 0;
-    bool changing = true;
+    bool changing = false;
 };
 
 struct ExportEntry
 {
-    std::shared_ptr<ModuleFramework::Detail::LoadedModule> module;
+    std::shared_ptr<ModuleFramework::Detail::RegisteredModule> module;
     void* object;
     void (*cleanup)(void*) noexcept;
     void* context;
@@ -44,7 +52,7 @@ namespace
 class ActiveCall
 {
 public:
-    explicit ActiveCall(ModuleFramework::Detail::LoadedModule& module) noexcept
+    explicit ActiveCall(ModuleFramework::Detail::RegisteredModule& module) noexcept
         : module(module)
     {
         ++this->module.activeCalls;
@@ -59,10 +67,10 @@ public:
     ::ActiveCall& operator=(const ::ActiveCall&) = delete;
 
 private:
-    ModuleFramework::Detail::LoadedModule& module;
+    ModuleFramework::Detail::RegisteredModule& module;
 };
 
-const ModuleFramework::Metadata* readMetadata(const ModuleFramework::Detail::Library& library) noexcept
+const ModuleFramework::Metadata* readMetadata(ModuleFramework::Detail::DynamicLibrary& library)
 {
     const auto metadata = library.function<decltype(&::module_framework_metadata_v1)>(
         "module_framework_metadata_v1");
@@ -70,63 +78,12 @@ const ModuleFramework::Metadata* readMetadata(const ModuleFramework::Detail::Lib
     return info && info->id && *info->id ? info : nullptr;
 }
 
-std::vector<std::filesystem::path> searchDirectories(const std::filesystem::path& defaultDirectory,
-                                                     const std::filesystem::path& configFile)
+bool validId(std::string_view id) noexcept
 {
-    std::vector<std::filesystem::path> directories{defaultDirectory};
-    if (configFile.empty())
-        return directories;
-
-    std::ifstream config(configFile);
-    std::string line;
-    while (std::getline(config, line))
-    {
-        const auto start = line.find_first_not_of(" \t\r");
-        if (start == std::string::npos || line[start] == '#')
-            continue;
-        const auto end = line.find_last_not_of(" \t\r");
-        directories.push_back(configFile.parent_path() / line.substr(start, end - start + 1));
-    }
-    return directories;
-}
-
-std::vector<ModuleFramework::ModuleInfo> discover(const std::filesystem::path& defaultDirectory,
-                                                  const std::filesystem::path& configFile)
-{
-    std::vector<ModuleFramework::ModuleInfo> modules;
-    std::set<std::filesystem::path> seen;
-    for (const auto& directory : ::searchDirectories(defaultDirectory, configFile))
-    {
-        std::vector<std::filesystem::path> candidates;
-        std::error_code error;
-        for (std::filesystem::directory_iterator item(directory, error), end;
-             !error && item != end; item.increment(error))
-        {
-            if (item->path().extension() == ".so")
-                candidates.push_back(item->path());
-        }
-        std::ranges::sort(candidates);
-        for (const auto& candidate : candidates)
-        {
-            const auto canonical = std::filesystem::canonical(candidate, error);
-            if (error || !std::filesystem::is_regular_file(canonical, error) || !seen.insert(canonical).second)
-                continue;
-            auto path = std::filesystem::absolute(candidate, error);
-            if (error)
-                continue;
-
-            ModuleFramework::Detail::Library library;
-            if (!library.open(path))
-                continue;
-            const auto* info = ::readMetadata(library);
-            if (!info)
-                continue;
-            ModuleFramework::ModuleInfo module{info->id, info->version, std::move(path)};
-            if (library.close() && std::ranges::find(modules, module.id, &ModuleFramework::ModuleInfo::id) == modules.end())
-                modules.push_back(std::move(module));
-        }
-    }
-    return modules;
+    return !id.empty() && id != "." && id != ".." && std::ranges::all_of(id, [](unsigned char character) {
+        return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
+            || (character >= '0' && character <= '9') || character == '_' || character == '-' || character == '.';
+    });
 }
 }
 
@@ -144,36 +101,107 @@ bool ModuleFramework::Detail::visitExport(const std::shared_ptr<ModuleFramework:
 
 struct ModuleFramework::ModuleManager::State
 {
-    std::vector<ModuleFramework::ModuleInfo> modules;
-    std::map<std::string, std::shared_ptr<ModuleFramework::Detail::LoadedModule>, std::less<>> loaded;
+    std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native = std::make_shared<ModuleFramework::Detail::LinuxNativeLibrary>();
+    std::vector<std::filesystem::path> directories;
+    std::map<std::string, std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, std::less<>> modules;
     bool destroying = false;
 };
 
-ModuleFramework::ModuleManager::ModuleManager(const std::filesystem::path& defaultDirectory,
-                                               const std::filesystem::path& configFile)
+ModuleFramework::ModuleManager& ModuleFramework::ModuleManager::instance()
+{
+    static ModuleFramework::ModuleManager manager;
+    return manager;
+}
+
+ModuleFramework::ModuleManager::ModuleManager()
     : state(std::make_unique<ModuleFramework::ModuleManager::State>())
 {
-    this->state->modules = ::discover(defaultDirectory, configFile);
 }
 
 ModuleFramework::ModuleManager::~ModuleManager()
 {
+    this->shutdown();
+}
+
+bool ModuleFramework::ModuleManager::registerModules(std::initializer_list<std::string_view> ids)
+{
+    if (this->state->destroying || !std::ranges::all_of(ids, ::validId))
+        return false;
+
+    for (const auto id : ids)
+    {
+        if (this->state->modules.contains(id))
+            continue;
+
+        auto module = std::make_shared<ModuleFramework::Detail::RegisteredModule>(this->state->native, std::string(id));
+        module->library.discover(this->state->directories);
+        this->state->modules.emplace(std::string(id), std::move(module));
+    }
+    return true;
+}
+
+void ModuleFramework::ModuleManager::addSearchPath(const std::filesystem::path& path)
+{
+    if (this->state->destroying || path.empty())
+        return;
+
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error).lexically_normal();
+    if (error || std::ranges::find(this->state->directories, absolute) != this->state->directories.end())
+        return;
+
+    this->state->directories.push_back(absolute);
+    for (const auto& [id, module] : this->state->modules)
+    {
+        if (!module->changing && !ModuleFramework::hasStatus(module->library.status(), ModuleFramework::LibraryStatus::Mapped))
+            module->library.discover(this->state->directories);
+    }
+}
+
+void ModuleFramework::ModuleManager::addSearchPathsFromConfig(const std::filesystem::path& configFile)
+{
+    std::ifstream config(configFile);
+    std::string line;
+    while (std::getline(config, line))
+    {
+        const auto start = line.find_first_not_of(" \t\r");
+        if (start == std::string::npos || line[start] == '#')
+            continue;
+        const auto end = line.find_last_not_of(" \t\r");
+        this->addSearchPath(configFile.parent_path() / line.substr(start, end - start + 1));
+    }
+}
+
+const std::vector<std::filesystem::path>& ModuleFramework::ModuleManager::searchPaths() const noexcept
+{
+    return this->state->directories;
+}
+
+void ModuleFramework::ModuleManager::shutdown()
+{
+    if (this->state->destroying)
+        return;
+
     this->state->destroying = true;
-    for (const auto& info : this->state->modules)
-        this->unload(info.id);
-    for (const auto& [id, module] : this->state->loaded)
+    for (const auto& [id, module] : this->state->modules)
+        this->unload(id);
+    for (const auto& [id, module] : this->state->modules)
         module->changing = true;
 }
 
-const std::vector<ModuleFramework::ModuleInfo>& ModuleFramework::ModuleManager::modules() const noexcept
+std::vector<ModuleFramework::ModuleInfo> ModuleFramework::ModuleManager::modules() const
 {
-    return this->state->modules;
+    std::vector<ModuleFramework::ModuleInfo> modules;
+    modules.reserve(this->state->modules.size());
+    for (const auto& [id, module] : this->state->modules)
+        modules.push_back({id, module->version, module->library.path(), module->library.status()});
+    return modules;
 }
 
 bool ModuleFramework::ModuleManager::isLoaded(std::string_view id) const noexcept
 {
-    const auto found = this->state->loaded.find(id);
-    return found != this->state->loaded.end() && found->second->instance;
+    const auto found = this->state->modules.find(id);
+    return found != this->state->modules.end() && found->second->instance;
 }
 
 ModuleFramework::Result ModuleFramework::ModuleManager::load(
@@ -182,64 +210,62 @@ ModuleFramework::Result ModuleFramework::ModuleManager::load(
     if (this->state->destroying)
         return {false, "The module manager is shutting down."};
 
-    const auto info = std::ranges::find(this->state->modules, id, &ModuleFramework::ModuleInfo::id);
-    if (info == this->state->modules.end())
-        return {false, "Module not found."};
+    const auto found = this->state->modules.find(id);
+    if (found == this->state->modules.end())
+        return {false, "Module not registered."};
 
-    const auto existing = this->state->loaded.find(id);
-    if (existing != this->state->loaded.end())
+    auto& module = *found->second;
+    if (module.changing || module.instance)
+        return {false, "The module is already loaded or busy."};
+    if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Opened))
+        return {false, "The previous library handle is still open; retry Unload."};
+    if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Mapped))
+        return {false, "The previous library is still mapped by the dynamic loader."};
+
+    module.changing = true;
+    module.version.reset();
+    if (!module.library.discover(this->state->directories) || !module.library.open())
     {
-        if (existing->second->instance || existing->second->changing)
-            return {false, "The module is already loaded or busy."};
-        const auto result = this->unload(id);
-        if (!result.ok)
-            return result;
+        module.changing = false;
+        return {false, module.library.error()};
     }
 
-    auto module = std::make_shared<ModuleFramework::Detail::LoadedModule>();
-    auto& loaded = this->state->loaded;
-    const auto position = loaded.emplace(info->id, module).first;
-    if (!module->library.open(info->path))
-    {
-        loaded.erase(position);
-        return {false, module->library.error()};
-    }
+    const auto fail = [&module](std::string message) {
+        if (!module.library.close())
+            message += " Close failed: " + module.library.error();
+        else if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Mapped))
+            message += " The library is still mapped by the dynamic loader.";
+        module.destroy = nullptr;
+        module.changing = false;
+        return ModuleFramework::Result{false, std::move(message)};
+    };
 
-    const auto* metadata = ::readMetadata(module->library);
-    if (!metadata || info->id != metadata->id)
-    {
-        loaded.erase(position);
-        return {false, "The binary's module identity does not match discovery."};
-    }
+    const auto* metadata = ::readMetadata(module.library);
+    if (!metadata || found->first != metadata->id)
+        return fail("The binary's module identity does not match registration.");
 
-    info->version = metadata->version;
-    if (required && !ModuleFramework::isCompatible(info->version, *required))
-    {
-        loaded.erase(position);
-        return {false, "The module version is incompatible."};
-    }
+    module.version = metadata->version;
+    if (required && !ModuleFramework::isCompatible(*module.version, *required))
+        return fail("The module version is incompatible.");
 
-    const auto create = module->library.function<decltype(&::module_framework_create_v1)>(
+    const auto create = module.library.function<decltype(&::module_framework_create_v1)>(
         "module_framework_create_v1");
-    module->destroy = module->library.function<decltype(&::module_framework_destroy_v1)>(
+    module.destroy = module.library.function<decltype(&::module_framework_destroy_v1)>(
         "module_framework_destroy_v1");
-    if (create && module->destroy)
-        module->instance = create();
-    if (!module->instance)
-    {
-        loaded.erase(position);
-        return {false, "The module could not be created."};
-    }
+    if (create && module.destroy)
+        module.instance = create();
+    if (!module.instance)
+        return fail("The module could not be created.");
 
-    module->changing = false;
+    module.changing = false;
     return {true, "Loaded."};
 }
 
 ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::string_view id)
 {
-    const auto found = this->state->loaded.find(id);
-    if (found == this->state->loaded.end())
-        return {true, "Unloaded."};
+    const auto found = this->state->modules.find(id);
+    if (found == this->state->modules.end())
+        return {false, "Module not registered."};
 
     auto& module = *found->second;
     if (module.changing || module.activeCalls != 0)
@@ -259,12 +285,16 @@ ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::string_view 
     }
 
     module.destroyInstance();
+    module.destroy = nullptr;
     if (!module.library.close())
     {
         module.changing = false;
         return {false, module.library.error()};
     }
-    this->state->loaded.erase(found);
+
+    module.changing = false;
+    if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Mapped))
+        return {false, "The library is still mapped by the dynamic loader."};
     return {true, "Unloaded."};
 }
 
@@ -279,16 +309,13 @@ std::shared_ptr<ModuleFramework::Detail::ExportEntry> ModuleFramework::ModuleMan
     std::string_view id, ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context)
 {
-    const auto found = this->state->loaded.find(id);
-    if (this->state->destroying || !cleanup || found == this->state->loaded.end())
+    const auto found = this->state->modules.find(id);
+    if (this->state->destroying || !cleanup || found == this->state->modules.end())
         return {};
 
     const auto& module = found->second;
-    if (module->changing || !module->instance)
-        return {};
-
-    const auto info = std::ranges::find(this->state->modules, id, &ModuleFramework::ModuleInfo::id);
-    if (!ModuleFramework::isCompatible(info->version, required))
+    if (module->changing || !module->instance || !module->version
+        || !ModuleFramework::isCompatible(*module->version, required))
         return {};
 
     const ::ActiveCall call(*module);

@@ -19,14 +19,21 @@ only implement the module contract link the interface target.
 
 A plugin provides the three C-linkage entry points declared in
 `ModuleFramework/Module.hpp`. Metadata must remain valid while the library is
-open. Discovery opens and closes each candidate to read metadata, so plugin
-initialization belongs in the create entry point. The module owns the objects
+open. Discovery locates the registered library by filename without opening it.
+The manager reads metadata at load time and checks the registered ID.
+Plugin initialization belongs in the create entry point. The module owns the objects
 it returns from `findExport` and keeps them alive until destruction.
 
-The manager scans the default directory first, then any directories listed in
-the optional config file. Use one path per line. Relative paths are resolved
-from the file's directory. Blank lines and lines starting with `#` are ignored.
-Discovery keeps the first candidate for each module ID.
+Use the singleton in the shared Core. Register module IDs explicitly; a module
+may register its dependencies during creation. Registration is idempotent and
+keeps a persistent record even when the library is missing. Append search paths
+in priority order. On Linux, discovery checks lib<ID>.so in each directory.
+Optional configuration files list one directory per line; relative paths are
+resolved from the file's directory. Blank lines and comments are ignored.
+Loading rechecks discovery, validates metadata, and never reopens a still-mapped
+library. The status flags Found, Opened, and Mapped describe the library; the
+module object is distinct from the library handle. Call shutdown on the owning
+thread before destroying host consumer contexts.
 
 Run manager operations and visits on a single owning thread. Consumers declare
 their required version and acquire an interface with a cleanup callback.
