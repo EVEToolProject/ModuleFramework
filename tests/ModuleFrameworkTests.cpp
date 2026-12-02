@@ -19,18 +19,15 @@ bool check(bool condition, const char* message)
     return condition;
 }
 
-std::array<std::byte, 19> testPayload()
-{
-    std::array<std::byte, 19> payload{};
-    const std::uint32_t version[] = {1, 0};
-    std::memcpy(payload.data(), version, sizeof(version));
-    std::memcpy(payload.data() + sizeof(version), "TestModule", sizeof("TestModule"));
-    return payload;
-}
+constexpr std::uint32_t testId = 0xffff0001;
+constexpr std::uint32_t missingId = 0xffff0002;
 
-bool matchesTestPayload(std::span<const std::byte> payload)
+std::vector<std::byte> testPayload()
 {
-    return std::ranges::equal(payload, ::testPayload());
+    const std::uint32_t words[] = {::testId, 1, 0};
+    std::vector<std::byte> payload(sizeof(words));
+    std::memcpy(payload.data(), words, sizeof(words));
+    return payload;
 }
 
 class MockNativeLibrary final : public ModuleFramework::Detail::NativeLibrary
@@ -67,7 +64,7 @@ public:
         return nullptr;
     }
 
-    void* findLoadedLibrary(const ModuleFramework::Detail::MetadataPredicate& predicate,
+    void* findLoadedLibrary(std::uint32_t id,
                             std::string& error) const override
     {
         if (this->failStatus)
@@ -76,26 +73,14 @@ public:
             return nullptr;
         }
         error.clear();
-        const auto payload = ::testPayload();
-        return this->mapped && predicate(payload) ? &this->token : nullptr;
+        return this->mapped && id == ::testId ? &this->token : nullptr;
     }
 
-    bool scanMetadata(const std::filesystem::path&, const ModuleFramework::Detail::MetadataCallback& callback,
-                      std::string& error) const override
+    std::optional<std::vector<std::byte>> readMetadata(
+        const std::filesystem::path&, std::string& error) const override
     {
-        const auto payload = ::testPayload();
-        callback(payload);
         error.clear();
-        return true;
-    }
-
-    bool scanMetadata(void*, const ModuleFramework::Detail::MetadataCallback& callback,
-                      std::string& error) const override
-    {
-        const auto payload = ::testPayload();
-        callback(payload);
-        error.clear();
-        return true;
+        return ::testPayload();
     }
 
     int openCalls = 0;
@@ -113,7 +98,7 @@ private:
 bool testMock(const std::filesystem::path& directory)
 {
     ::MockNativeLibrary native;
-    ModuleFramework::Detail::DynamicLibrary library(native, "TestModule");
+    ModuleFramework::Detail::DynamicLibrary library(native, ::testId);
     const auto found = ModuleFramework::LibraryStatus::Found;
     const auto unmapped = found | ModuleFramework::LibraryStatus::NotMapped;
     const auto opened = found | ModuleFramework::LibraryStatus::Opened;
@@ -171,16 +156,12 @@ bool testIdentity(const std::filesystem::path& directory)
 {
     ModuleFramework::Detail::LinuxNativeLibrary native;
     std::string error;
-    if (!::check(!native.findLoadedLibrary(::matchesTestPayload, error) && error.empty(), "initially unmapped"))
+    if (!::check(!native.findLoadedLibrary(::testId, error) && error.empty(), "initially unmapped"))
         return false;
 
     const auto target = directory / "libTestModule.so";
-    bool matched = false;
-    const bool scanned = native.scanMetadata(target, [&matched](std::span<const std::byte> payload) {
-        matched = ::matchesTestPayload(payload);
-        return false;
-    }, error);
-    if (!::check(scanned && matched && error.empty(), "raw metadata before dlopen"))
+    const auto payload = native.readMetadata(target, error);
+    if (!::check(payload && *payload == ::testPayload() && error.empty(), "raw metadata before dlopen"))
         return false;
 
     std::error_code filesystemError;
@@ -192,14 +173,8 @@ bool testIdentity(const std::filesystem::path& directory)
     std::ofstream(temporary / "aaa-unrelated.txt") << "not an ELF file";
     const bool copied = std::filesystem::copy_file(target, renamed, filesystemError);
     auto* external = copied ? ::dlopen(renamed.c_str(), RTLD_NOW | RTLD_LOCAL) : nullptr;
-    ModuleFramework::Detail::DynamicLibrary library(native, "TestModule");
-    bool loadedPayloadMatches = false;
-    const bool loadedScan = external && native.scanMetadata(external, [&loadedPayloadMatches](std::span<const std::byte> payload) {
-        loadedPayloadMatches = ::matchesTestPayload(payload);
-        return false;
-    }, error);
+    ModuleFramework::Detail::DynamicLibrary library(native, ::testId);
     const bool blocked = ::check(external != nullptr, "load renamed copy")
-        && ::check(loadedScan && loadedPayloadMatches && error.empty(), "raw metadata from handle")
         && ::check(library.status(error) == ModuleFramework::LibraryStatus::None && error.empty(), "mapped before discovery")
         && ::check(library.discover({temporary}) && library.path().filename() == "renamed.bin", "discover renamed library while mapped")
         && ::check(!library.Load(&error) && !error.empty(), "same ID with different filename blocks Load");
@@ -211,14 +186,14 @@ bool testIdentity(const std::filesystem::path& directory)
     bool result = blocked && released && !filesystemError
         && ::check(library.discover({temporary}), "discover through symlink")
         && ::check(library.Load(&error) && error.empty(), "load through symlink")
-        && ::check(native.findLoadedLibrary(::matchesTestPayload, error) && error.empty(), "identity in RAM");
+        && ::check(native.findLoadedLibrary(::testId, error) && error.empty(), "identity in RAM");
     result = ::check(library.close(), "close symlink target") && result;
-    result = ::check(!native.findLoadedLibrary(::matchesTestPayload, error) && error.empty(), "identity unmapped") && result;
+    result = ::check(!native.findLoadedLibrary(::testId, error) && error.empty(), "identity unmapped") && result;
 
     std::filesystem::remove(temporary / "libTestModule.so", filesystemError);
     std::filesystem::create_symlink(std::filesystem::canonical(target, filesystemError),
                                     temporary / "libWrongId.so", filesystemError);
-    ModuleFramework::Detail::DynamicLibrary wrong(native, "WrongId");
+    ModuleFramework::Detail::DynamicLibrary wrong(native, ::missingId);
     result = ::check(!wrong.discover({temporary}) && !wrong.error().empty(), "reject wrong identity") && result;
     std::filesystem::remove_all(temporary, filesystemError);
     return result && ::check(!filesystemError, "remove test directory");
@@ -227,10 +202,10 @@ bool testIdentity(const std::filesystem::path& directory)
 bool testManager(const std::filesystem::path& directory)
 {
     auto& manager = ModuleFramework::ModuleManager::instance();
-    if (!::check(manager.registerModules({"MissingModule", "TestModule"}), "register")
-        || !::check(manager.registerModules({"TestModule"}), "duplicate register")
+    if (!::check(manager.registerModules({::missingId, ::testId}), "register")
+        || !::check(manager.registerModules({::testId}), "duplicate register")
         || !::check(manager.modules().size() == 2, "persistent registrations")
-        || !::check(!manager.load("TestModule").ok, "missing search path"))
+        || !::check(!manager.load(::testId).ok, "missing search path"))
         return false;
 
     // Load using a non-canonical spelling before the manager has discovered the module.
@@ -241,19 +216,19 @@ bool testManager(const std::filesystem::path& directory)
     manager.addSearchPath(directory);
 
     const auto beforeLoad = manager.modules();
-    const auto firstRecord = std::ranges::find(beforeLoad, "TestModule", &ModuleFramework::ModuleInfo::id);
+    const auto firstRecord = std::ranges::find(beforeLoad, ::testId, &ModuleFramework::ModuleInfo::id);
     const bool detected = ::check(firstRecord != beforeLoad.end()
         && firstRecord->status == ModuleFramework::LibraryStatus::Found && firstRecord->statusError.empty(),
         "mapping detected before first manager load")
-        && ::check(!manager.load("TestModule").ok, "reject first load while mapped");
+        && ::check(!manager.load(::testId).ok, "reject first load while mapped");
     const bool firstReleased = ::check(::dlclose(firstExternal) == 0, "release first external handle");
     if (!detected || !firstReleased)
         return false;
     if (!::check(manager.searchPaths().size() == 1, "deduplicate paths")
-        || !::check(!manager.load("MissingModule").ok, "missing module")
+        || !::check(!manager.load(::missingId).ok, "missing module")
         || !::check(firstRecord->version && firstRecord->version->major == 1, "version available before load")
-        || !::check(!manager.load("TestModule", ModuleFramework::Version{2, 0}).ok, "incompatible version")
-        || !::check(manager.load("TestModule", ModuleFramework::Version{1, 0}).ok, "load")
+        || !::check(!manager.load(::testId, ModuleFramework::Version{2, 0}).ok, "incompatible version")
+        || !::check(manager.load(::testId, ModuleFramework::Version{1, 0}).ok, "load")
         || !::check(manager.modules().size() == 3, "module registered its dependency"))
         return false;
 
@@ -261,21 +236,21 @@ bool testManager(const std::filesystem::path& directory)
     if (!::check(external != nullptr, "external handle"))
         return false;
 
-    const auto unload = manager.unload("TestModule");
+    const auto unload = manager.unload(::testId);
     const auto records = manager.modules();
-    const auto record = std::ranges::find(records, "TestModule", &ModuleFramework::ModuleInfo::id);
-    const bool retained = ::check(!unload.ok && !manager.isLoaded("TestModule"), "unload with external handle")
+    const auto record = std::ranges::find(records, ::testId, &ModuleFramework::ModuleInfo::id);
+    const bool retained = ::check(!unload.ok && !manager.isLoaded(::testId), "unload with external handle")
         && ::check(record != records.end()
             && record->status == ModuleFramework::LibraryStatus::Found && record->statusError.empty(),
             "retained mapping status")
-        && ::check(!manager.load("TestModule").ok, "reject load while mapped");
+        && ::check(!manager.load(::testId).ok, "reject load while mapped");
     const bool released = ::check(::dlclose(external) == 0, "release external handle");
     if (!retained || !released)
         return false;
 
-    return ::check(manager.load("TestModule").ok, "reopen after external release")
-        && ::check(manager.reload("TestModule").ok, "hot reload")
-        && ::check(manager.unload("TestModule").ok, "unload")
+    return ::check(manager.load(::testId).ok, "reopen after external release")
+        && ::check(manager.reload(::testId).ok, "hot reload")
+        && ::check(manager.unload(::testId).ok, "unload")
         && ::check(manager.modules().size() == 3, "registrations survive unload");
 }
 }

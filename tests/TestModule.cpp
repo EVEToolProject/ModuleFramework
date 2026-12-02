@@ -3,7 +3,7 @@
 
 #include <new>
 
-MODULE_FRAMEWORK_IDENTITY("TestModule", 1, 0);
+MODULE_FRAMEWORK_IDENTITY(0xffff0001, 1, 0);
 
 namespace
 {
@@ -20,7 +20,7 @@ public:
 
 extern "C" ModuleFramework::Module* module_framework_create_v1() noexcept
 {
-    if (!ModuleFramework::ModuleManager::instance().registerModules({"TestDependency"}))
+    if (!ModuleFramework::ModuleManager::instance().registerModules({0xffff0003}))
         return nullptr;
     return new (std::nothrow) ::TestModule;
 }

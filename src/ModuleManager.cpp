@@ -6,14 +6,13 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
-#include <cctype>
 
 namespace ModuleFramework::Detail
 {
 struct RegisteredModule
 {
-    RegisteredModule(std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native, std::string id)
-        : native(std::move(native)), library(*this->native, std::move(id))
+    RegisteredModule(std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native, std::uint32_t id)
+        : native(std::move(native)), library(*this->native, id)
     {
     }
 
@@ -69,13 +68,6 @@ private:
     ModuleFramework::Detail::RegisteredModule& module;
 };
 
-bool validId(std::string_view id) noexcept
-{
-    return !id.empty() && id != "." && id != ".." && std::ranges::all_of(id, [](unsigned char character) {
-        return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
-            || (character >= '0' && character <= '9') || character == '_' || character == '-' || character == '.';
-    });
-}
 }
 
 bool ModuleFramework::Detail::visitExport(const std::shared_ptr<ModuleFramework::Detail::ExportEntry>& reference,
@@ -94,7 +86,7 @@ struct ModuleFramework::ModuleManager::State
 {
     std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native = std::make_shared<ModuleFramework::Detail::LinuxNativeLibrary>();
     std::vector<std::filesystem::path> directories;
-    std::map<std::string, std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, std::less<>> modules;
+    std::map<std::uint32_t, std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, std::less<>> modules;
     bool destroying = false;
 };
 
@@ -114,9 +106,9 @@ ModuleFramework::ModuleManager::~ModuleManager()
     this->shutdown();
 }
 
-bool ModuleFramework::ModuleManager::registerModules(std::initializer_list<std::string_view> ids)
+bool ModuleFramework::ModuleManager::registerModules(std::initializer_list<std::uint32_t> ids)
 {
-    if (this->state->destroying || !std::ranges::all_of(ids, ::validId))
+    if (this->state->destroying || std::ranges::find(ids, 0u) != ids.end())
         return false;
 
     for (const auto id : ids)
@@ -124,9 +116,9 @@ bool ModuleFramework::ModuleManager::registerModules(std::initializer_list<std::
         if (this->state->modules.contains(id))
             continue;
 
-        auto module = std::make_shared<ModuleFramework::Detail::RegisteredModule>(this->state->native, std::string(id));
+        auto module = std::make_shared<ModuleFramework::Detail::RegisteredModule>(this->state->native, id);
         module->library.discover(this->state->directories);
-        this->state->modules.emplace(std::string(id), std::move(module));
+        this->state->modules.emplace(id, std::move(module));
     }
     return true;
 }
@@ -193,14 +185,14 @@ std::vector<ModuleFramework::ModuleInfo> ModuleFramework::ModuleManager::modules
     return modules;
 }
 
-bool ModuleFramework::ModuleManager::isLoaded(std::string_view id) const noexcept
+bool ModuleFramework::ModuleManager::isLoaded(std::uint32_t id) const noexcept
 {
     const auto found = this->state->modules.find(id);
     return found != this->state->modules.end() && found->second->instance;
 }
 
 ModuleFramework::Result ModuleFramework::ModuleManager::load(
-    std::string_view id, std::optional<ModuleFramework::Version> required)
+    std::uint32_t id, std::optional<ModuleFramework::Version> required)
 {
     if (this->state->destroying)
         return {false, "The module manager is shutting down."};
@@ -260,7 +252,7 @@ ModuleFramework::Result ModuleFramework::ModuleManager::load(
     return {true, "Loaded."};
 }
 
-ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::string_view id)
+ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::uint32_t id)
 {
     const auto found = this->state->modules.find(id);
     if (found == this->state->modules.end())
@@ -302,14 +294,14 @@ ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::string_view 
 }
 
 ModuleFramework::Result ModuleFramework::ModuleManager::reload(
-    std::string_view id, std::optional<ModuleFramework::Version> required)
+    std::uint32_t id, std::optional<ModuleFramework::Version> required)
 {
     auto result = this->unload(id);
     return result.ok ? this->load(id, required) : result;
 }
 
 std::shared_ptr<ModuleFramework::Detail::ExportEntry> ModuleFramework::ModuleManager::acquireExport(
-    std::string_view id, ModuleFramework::Version required, const char* interfaceId,
+    std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context)
 {
     const auto found = this->state->modules.find(id);

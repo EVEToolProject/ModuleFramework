@@ -2,42 +2,26 @@
 
 #include <algorithm>
 #include <cstring>
-#include <string_view>
+#include <span>
 #include <utility>
 
 namespace
 {
-struct IdentityView
+std::optional<ModuleFramework::Metadata> parseMetadata(std::span<const std::byte> payload) noexcept
 {
-    std::string_view id;
-    ModuleFramework::Version version;
-};
-
-std::optional<::IdentityView> parseMetadata(std::span<const std::byte> payload) noexcept
-{
-    constexpr auto versionSize = 2 * sizeof(std::uint32_t);
-    if (payload.size() <= versionSize + 1)
+    if (payload.size() != 3 * sizeof(std::uint32_t))
         return std::nullopt;
-    ::IdentityView identity{};
-    std::memcpy(&identity.version.major, payload.data(), sizeof(std::uint32_t));
-    std::memcpy(&identity.version.minor, payload.data() + sizeof(std::uint32_t), sizeof(std::uint32_t));
-    const std::string_view id(reinterpret_cast<const char*>(payload.data() + versionSize),
-                              payload.size() - versionSize);
-    if (id.back() != '\0')
-        return std::nullopt;
-    identity.id = id.substr(0, id.size() - 1);
-    if (identity.id == "." || identity.id == ".." || !std::ranges::all_of(identity.id, [](unsigned char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-            || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-    }))
-        return std::nullopt;
-    return identity;
+    ModuleFramework::Metadata metadata{};
+    std::memcpy(&metadata.id, payload.data(), sizeof(std::uint32_t));
+    std::memcpy(&metadata.version.major, payload.data() + sizeof(std::uint32_t), sizeof(std::uint32_t));
+    std::memcpy(&metadata.version.minor, payload.data() + 2 * sizeof(std::uint32_t), sizeof(std::uint32_t));
+    return metadata;
 }
 }
 
 ModuleFramework::Detail::DynamicLibrary::DynamicLibrary(
-    ModuleFramework::Detail::NativeLibrary& native, std::string id)
-    : native(native), id(std::move(id))
+    ModuleFramework::Detail::NativeLibrary& native, std::uint32_t id)
+    : native(native), id(id)
 {
 }
 
@@ -77,21 +61,15 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
             const auto path = std::filesystem::canonical(candidate, fileError);
             if (fileError)
                 continue;
-            std::optional<ModuleFramework::Version> version;
             std::string scanError;
-            const bool scanned = this->native.scanMetadata(path, [this, &version](std::span<const std::byte> payload) {
-                const auto metadata = ::parseMetadata(payload);
-                if (metadata && metadata->id == this->id)
-                {
-                    version = metadata->version;
-                    return false;
-                }
-                return true;
-            }, scanError);
-            if (scanned && version)
+            const auto payload = this->native.readMetadata(path, scanError);
+            if (!payload)
+                continue;
+            const auto metadata = ::parseMetadata(*payload);
+            if (metadata && metadata->id == this->id)
             {
                 this->discoveredPath = path;
-                this->discoveredVersion = version;
+                this->discoveredVersion = metadata->version;
                 this->lastError.clear();
                 return true;
             }
@@ -105,18 +83,7 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
 
 bool ModuleFramework::Detail::DynamicLibrary::isNotMapped(std::string& error) const
 {
-    bool invalidMetadata = false;
-    const auto* address = this->native.findLoadedLibrary([this, &invalidMetadata](std::span<const std::byte> payload) {
-        const auto metadata = ::parseMetadata(payload);
-        if (!metadata)
-        {
-            invalidMetadata = true;
-            return false;
-        }
-        return metadata->id == this->id;
-    }, error);
-    if (invalidMetadata && error.empty())
-        error = "Invalid loaded module metadata.";
+    const auto* address = this->native.findLoadedLibrary(this->id, error);
     return !address && error.empty();
 }
 
@@ -150,25 +117,6 @@ bool ModuleFramework::Detail::DynamicLibrary::open()
         return false;
 
     this->handle = handle;
-    bool matches = false;
-    const bool scanned = this->native.scanMetadata(handle, [this, &matches](std::span<const std::byte> payload) {
-        const auto metadata = ::parseMetadata(payload);
-        matches = metadata && metadata->id == this->id && this->discoveredVersion
-            && metadata->version.major == this->discoveredVersion->major
-            && metadata->version.minor == this->discoveredVersion->minor;
-        return false;
-    }, this->lastError);
-    if (!scanned || !matches)
-    {
-        if (this->lastError.empty())
-            this->lastError = "The loaded module metadata differs from discovery.";
-        std::string closeError;
-        if (this->native.close(this->handle, closeError))
-            this->handle = nullptr;
-        else
-            this->lastError += " Close failed: " + closeError;
-        return false;
-    }
     this->lastError.clear();
     return true;
 }

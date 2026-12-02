@@ -17,13 +17,15 @@ only implement the module contract link the interface target.
 
 ## Plugin and consumer contracts
 
-A plugin defines `MODULE_FRAMEWORK_IDENTITY("ModuleId", major, minor)` exactly
+A plugin defines `MODULE_FRAMEWORK_IDENTITY(1, major, minor)` exactly
 once in its C++ source and provides the two C-linkage creation/destruction
 entry points in `ModuleFramework/Module.hpp`. Linux stores the ID and version
 in a retained, allocated ELF note. Discovery identifies registered libraries by their embedded ID and reads their
 version without opening them, independently of the filename. The
-manager checks compatibility before loading; the actual loaded note is
-also verified before module creation.
+manager checks compatibility before loading. Module IDs are nonzero uint32_t
+values assigned manually, independently of display names; IDs must be unique.
+The ELF note payload consists of three uint32_t values: ID, major, minor (12 bytes).
+IDs 0xffff0001–0xffff0003 are reserved for framework tests.
 Plugin initialization belongs in the create entry point. The module owns the objects
 it returns from `findExport` and keeps them alive until destruction.
 
@@ -43,10 +45,8 @@ absence in memory can be checked even without a discovered file.
 calling its private `open`; the version is ignored for this mapping check.
 Discovery resolves a canonical path and reads metadata from its ELF program
 headers. The loader scan reads only notes inside readable load segments;
-it does not access filenames or the filesystem. NativeLibrary passes raw note
-payloads to synchronous callbacks; DynamicLibrary interprets the module ID and
-version. Loaded-library predicates execute within the loader's iteration and
-must not retain payload views or invoke loader operations. The address returned
+it does not access filenames or the filesystem. NativeLibrary reads raw note payloads from disk and finds loaded libraries by
+numeric ID; DynamicLibrary interprets the version. The address returned
 by findLoadedLibrary is a non-owning load bias, not a dlopen handle. A mapped ID or a failed scan
 blocks loading. The same ID under another name also blocks loading, while
 unrelated libraries with the same filename do not. Separate loader namespaces,

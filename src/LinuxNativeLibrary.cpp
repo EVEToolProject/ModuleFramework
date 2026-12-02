@@ -112,7 +112,7 @@ bool scanLoaded(std::uintptr_t base, std::span<const ElfW(Phdr)> headers,
 
 struct LoadedSearch
 {
-    const ModuleFramework::Detail::MetadataPredicate& predicate;
+    std::uint32_t id;
     void* address = nullptr;
 };
 
@@ -124,21 +124,17 @@ int findLibrary(struct dl_phdr_info* info, std::size_t, void* context) noexcept
     std::optional<std::span<const std::byte>> payload;
     if (!::scanLoaded(info->dlpi_addr, std::span<const ElfW(Phdr)>(info->dlpi_phdr, info->dlpi_phnum), payload))
         return 2;
-    try
+    if (payload && payload->size() == 3 * sizeof(std::uint32_t))
     {
-        if (payload && search.predicate(*payload))
+        std::uint32_t id;
+        std::memcpy(&id, payload->data(), sizeof(id));
+        if (id == search.id)
         {
-            // dlpi_addr is a load bias, not a dlopen handle. Zero is possible
-            // for the non-PIE main executable, which is not a shared library.
             if (!info->dlpi_addr)
                 return 2;
             search.address = reinterpret_cast<void*>(info->dlpi_addr);
             return 1;
         }
-    }
-    catch (...)
-    {
-        return 2;
     }
     return 0;
 }
@@ -191,29 +187,28 @@ void* ModuleFramework::Detail::LinuxNativeLibrary::symbol(void* handle, const ch
 }
 
 void* ModuleFramework::Detail::LinuxNativeLibrary::findLoadedLibrary(
-    const ModuleFramework::Detail::MetadataPredicate& predicate, std::string& error) const
+    std::uint32_t id, std::string& error) const
 {
-    ::LoadedSearch search{predicate};
+    ::LoadedSearch search{id};
     const int result = ::dl_iterate_phdr(::findLibrary, &search);
     if (result != 0 && result != 1)
     {
-        error = "Could not inspect loaded ELF notes or evaluate the predicate.";
+        error = "Could not inspect loaded ELF notes.";
         return nullptr;
     }
     error.clear();
     return search.address;
 }
 
-bool ModuleFramework::Detail::LinuxNativeLibrary::scanMetadata(
-    const std::filesystem::path& path, const ModuleFramework::Detail::MetadataCallback& callback,
-    std::string& error) const
+std::optional<std::vector<std::byte>> ModuleFramework::Detail::LinuxNativeLibrary::readMetadata(
+    const std::filesystem::path& path, std::string& error) const
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     const auto end = file.tellg();
     if (!file || end < 0)
     {
         error = "Could not open module ELF file.";
-        return false;
+        return std::nullopt;
     }
     const auto size = static_cast<std::uint64_t>(end);
     ElfW(Ehdr) header{};
@@ -226,7 +221,7 @@ bool ModuleFramework::Detail::LinuxNativeLibrary::scanMetadata(
         || header.e_phentsize != sizeof(ElfW(Phdr)) || header.e_phnum == 0 || header.e_phnum == PN_XNUM)
     {
         error = "Invalid or unsupported module ELF header.";
-        return false;
+        return std::nullopt;
     }
 
     std::vector<ElfW(Phdr)> headers(header.e_phnum);
@@ -234,7 +229,7 @@ bool ModuleFramework::Detail::LinuxNativeLibrary::scanMetadata(
                      headers.size() * sizeof(ElfW(Phdr))))
     {
         error = "Could not read module ELF program headers.";
-        return false;
+        return std::nullopt;
     }
 
     std::optional<std::vector<std::byte>> metadata;
@@ -246,7 +241,7 @@ bool ModuleFramework::Detail::LinuxNativeLibrary::scanMetadata(
         if (note.p_filesz > 16 * 1024 * 1024 || !::contains(0, size, note.p_offset, note.p_filesz))
         {
             error = "Invalid or oversized module ELF note segment.";
-            return false;
+            return std::nullopt;
         }
         std::vector<char> bytes(note.p_filesz);
         std::optional<std::span<const std::byte>> payload;
@@ -254,43 +249,11 @@ bool ModuleFramework::Detail::LinuxNativeLibrary::scanMetadata(
             || !::scanNotes(bytes, note.p_align, payload) || (metadata && payload))
         {
             error = "Invalid or duplicate module ELF identity note.";
-            return false;
+            return std::nullopt;
         }
         if (payload)
             metadata.emplace(payload->begin(), payload->end());
     }
-    if (metadata)
-        callback(*metadata);
     error.clear();
-    return true;
-}
-
-bool ModuleFramework::Detail::LinuxNativeLibrary::scanMetadata(
-    void* handle, const ModuleFramework::Detail::MetadataCallback& callback, std::string& error) const
-{
-    // Verify the actual object returned by dlopen, not a different object with the same ID.
-    struct link_map* mapping = nullptr;
-    ::dlerror();
-    if (::dlinfo(handle, RTLD_DI_LINKMAP, &mapping) != 0 || !mapping)
-    {
-        ::recordError(error);
-        return false;
-    }
-    const ElfW(Phdr)* headers = nullptr;
-    const int count = ::dlinfo(handle, RTLD_DI_PHDR, &headers);
-    if (count <= 0 || !headers)
-    {
-        ::recordError(error);
-        return false;
-    }
-    std::optional<std::span<const std::byte>> payload;
-    if (!::scanLoaded(mapping->l_addr, std::span<const ElfW(Phdr)>(headers, static_cast<std::size_t>(count)), payload))
-    {
-        error = "Invalid loaded module ELF identity note.";
-        return false;
-    }
-    if (payload)
-        callback(*payload);
-    error.clear();
-    return true;
+    return metadata;
 }

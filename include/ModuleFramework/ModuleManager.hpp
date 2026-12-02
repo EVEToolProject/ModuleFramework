@@ -19,7 +19,7 @@ namespace ModuleFramework
 {
 struct ModuleInfo
 {
-    std::string id;
+    std::uint32_t id;
     std::optional<ModuleFramework::Version> version;
     std::filesystem::path path;
     ModuleFramework::LibraryStatus status;
@@ -81,7 +81,7 @@ class ModuleManager
 public:
     static ModuleFramework::ModuleManager& instance();
 
-    bool registerModules(std::initializer_list<std::string_view> ids);
+    bool registerModules(std::initializer_list<std::uint32_t> ids);
     void addSearchPath(const std::filesystem::path& path);
     void addSearchPathsFromConfig(const std::filesystem::path& configFile);
     const std::vector<std::filesystem::path>& searchPaths() const noexcept;
@@ -91,13 +91,13 @@ public:
     ModuleFramework::ModuleManager& operator=(const ModuleFramework::ModuleManager&) = delete;
 
     std::vector<ModuleFramework::ModuleInfo> modules() const;
-    bool isLoaded(std::string_view id) const noexcept;
-    ModuleFramework::Result load(std::string_view id, std::optional<ModuleFramework::Version> required = {});
-    ModuleFramework::Result unload(std::string_view id);
-    ModuleFramework::Result reload(std::string_view id, std::optional<ModuleFramework::Version> required = {});
+    bool isLoaded(std::uint32_t id) const noexcept;
+    ModuleFramework::Result load(std::uint32_t id, std::optional<ModuleFramework::Version> required = {});
+    ModuleFramework::Result unload(std::uint32_t id);
+    ModuleFramework::Result reload(std::uint32_t id, std::optional<ModuleFramework::Version> required = {});
 
     template<class Interface>
-    ModuleFramework::Export<Interface> acquire(std::string_view id, ModuleFramework::Version required,
+    ModuleFramework::Export<Interface> acquire(std::uint32_t id, ModuleFramework::Version required,
                                               void (*cleanup)(void*) noexcept, void* context)
     {
         return ModuleFramework::Export<Interface>(this->acquireExport(id, required, Interface::id, cleanup, context));
@@ -108,7 +108,7 @@ private:
     ~ModuleManager();
 
     std::shared_ptr<ModuleFramework::Detail::ExportEntry> acquireExport(
-        std::string_view id, ModuleFramework::Version required, const char* interfaceId,
+        std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
         void (*cleanup)(void*) noexcept, void* context);
 
     struct State;

@@ -13,7 +13,7 @@ namespace ModuleFramework::Detail
 class DynamicLibrary
 {
 public:
-    DynamicLibrary(ModuleFramework::Detail::NativeLibrary& native, std::string id);
+    DynamicLibrary(ModuleFramework::Detail::NativeLibrary& native, std::uint32_t id);
     ~DynamicLibrary();
 
     DynamicLibrary(const ModuleFramework::Detail::DynamicLibrary&) = delete;
