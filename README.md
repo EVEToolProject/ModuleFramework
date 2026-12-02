@@ -20,8 +20,8 @@ only implement the module contract link the interface target.
 A plugin defines `MODULE_FRAMEWORK_IDENTITY("ModuleId", major, minor)` exactly
 once in its C++ source and provides the two C-linkage creation/destruction
 entry points in `ModuleFramework/Module.hpp`. Linux stores the ID and version
-in a retained, allocated ELF note. Discovery locates the registered library
-by filename and reads its identity and version without opening it. The
+in a retained, allocated ELF note. Discovery identifies registered libraries by their embedded ID and reads their
+version without opening them, independently of the filename. The
 manager checks compatibility before loading; the actual loaded note is
 also verified before module creation.
 Plugin initialization belongs in the create entry point. The module owns the objects
@@ -30,7 +30,10 @@ it returns from `findExport` and keeps them alive until destruction.
 Use the singleton in the shared Core. Register module IDs explicitly; a module
 may register its dependencies during creation. Registration is idempotent and
 keeps a persistent record even when the library is missing. Append search paths
-in priority order. On Linux, discovery checks lib<ID>.so in each directory.
+in priority order. Each DynamicLibrary scans regular files (including symlinks
+to regular files) in those directories. The first valid matching ID wins,
+with candidates sorted by path within each directory. Unrelated or unreadable
+files are skipped.
 Optional configuration files list one directory per line; relative paths are
 resolved from the file's directory. Blank lines and comments are ignored.
 Loading rechecks discovery, validates metadata, and never reopens a still-mapped
@@ -40,7 +43,11 @@ absence in memory can be checked even without a discovered file.
 calling its private `open`; the version is ignored for this mapping check.
 Discovery resolves a canonical path and reads metadata from its ELF program
 headers. The loader scan reads only notes inside readable load segments;
-it does not access filenames or the filesystem. A mapped ID or a failed scan
+it does not access filenames or the filesystem. NativeLibrary passes raw note
+payloads to synchronous callbacks; DynamicLibrary interprets the module ID and
+version. Loaded-library predicates execute within the loader's iteration and
+must not retain payload views or invoke loader operations. The address returned
+by findLoadedLibrary is a non-owning load bias, not a dlopen handle. A mapped ID or a failed scan
 blocks loading. The same ID under another name also blocks loading, while
 unrelated libraries with the same filename do not. Separate loader namespaces,
 concurrent unmanaged loading, and replacing the binary during a load operation

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <fstream>
 #include <dlfcn.h>
 #include <iostream>
 
@@ -187,13 +188,20 @@ bool testIdentity(const std::filesystem::path& directory)
     if (!std::filesystem::create_directory(temporary, filesystemError))
         return ::check(false, "create isolated test directory");
 
-    const auto renamed = temporary / "renamed.so";
+    const auto renamed = temporary / "renamed.bin";
+    std::ofstream(temporary / "aaa-unrelated.txt") << "not an ELF file";
     const bool copied = std::filesystem::copy_file(target, renamed, filesystemError);
     auto* external = copied ? ::dlopen(renamed.c_str(), RTLD_NOW | RTLD_LOCAL) : nullptr;
     ModuleFramework::Detail::DynamicLibrary library(native, "TestModule");
+    bool loadedPayloadMatches = false;
+    const bool loadedScan = external && native.scanMetadata(external, [&loadedPayloadMatches](std::span<const std::byte> payload) {
+        loadedPayloadMatches = ::matchesTestPayload(payload);
+        return false;
+    }, error);
     const bool blocked = ::check(external != nullptr, "load renamed copy")
+        && ::check(loadedScan && loadedPayloadMatches && error.empty(), "raw metadata from handle")
         && ::check(library.status(error) == ModuleFramework::LibraryStatus::None && error.empty(), "mapped before discovery")
-        && ::check(library.discover({temporary}) && library.path().filename() == "renamed.so", "discover renamed library while mapped")
+        && ::check(library.discover({temporary}) && library.path().filename() == "renamed.bin", "discover renamed library while mapped")
         && ::check(!library.Load(&error) && !error.empty(), "same ID with different filename blocks Load");
     const bool released = !external || ::dlclose(external) == 0;
 
