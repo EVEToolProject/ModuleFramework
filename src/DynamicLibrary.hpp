@@ -26,7 +26,7 @@ public:
         return reinterpret_cast<Function>(this->symbol(name));
     }
 
-    ModuleFramework::LibraryStatus status() const noexcept;
+    ModuleFramework::LibraryStatus status(std::string& error) const;
     const std::filesystem::path& path() const noexcept;
     const std::string& error() const noexcept;
 

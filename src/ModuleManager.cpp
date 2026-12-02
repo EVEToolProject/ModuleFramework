@@ -153,7 +153,7 @@ void ModuleFramework::ModuleManager::addSearchPath(const std::filesystem::path& 
     this->state->directories.push_back(absolute);
     for (const auto& [id, module] : this->state->modules)
     {
-        if (!module->changing && !ModuleFramework::hasStatus(module->library.status(), ModuleFramework::LibraryStatus::Mapped))
+        if (!module->changing)
             module->library.discover(this->state->directories);
     }
 }
@@ -194,7 +194,11 @@ std::vector<ModuleFramework::ModuleInfo> ModuleFramework::ModuleManager::modules
     std::vector<ModuleFramework::ModuleInfo> modules;
     modules.reserve(this->state->modules.size());
     for (const auto& [id, module] : this->state->modules)
-        modules.push_back({id, module->version, module->library.path(), module->library.status()});
+    {
+        std::string error;
+        const auto status = module->library.status(error);
+        modules.push_back({id, module->version, module->library.path(), status, std::move(error)});
+    }
     return modules;
 }
 
@@ -217,9 +221,14 @@ ModuleFramework::Result ModuleFramework::ModuleManager::load(
     auto& module = *found->second;
     if (module.changing || module.instance)
         return {false, "The module is already loaded or busy."};
-    if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Opened))
+    std::string error;
+    const auto status = module.library.status(error);
+    if (!error.empty())
+        return {false, std::move(error)};
+    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Opened))
         return {false, "The previous library handle is still open; retry Unload."};
-    if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Mapped))
+    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Found)
+        && !ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
         return {false, "The previous library is still mapped by the dynamic loader."};
 
     module.changing = true;
@@ -233,8 +242,16 @@ ModuleFramework::Result ModuleFramework::ModuleManager::load(
     const auto fail = [&module](std::string message) {
         if (!module.library.close())
             message += " Close failed: " + module.library.error();
-        else if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Mapped))
-            message += " The library is still mapped by the dynamic loader.";
+        else
+        {
+            std::string error;
+            const auto status = module.library.status(error);
+            if (!error.empty())
+                message += " Mapping check failed: " + error;
+            else if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Found)
+                && !ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
+                message += " The library is still mapped by the dynamic loader.";
+        }
         module.destroy = nullptr;
         module.changing = false;
         return ModuleFramework::Result{false, std::move(message)};
@@ -293,7 +310,12 @@ ModuleFramework::Result ModuleFramework::ModuleManager::unload(std::string_view 
     }
 
     module.changing = false;
-    if (ModuleFramework::hasStatus(module.library.status(), ModuleFramework::LibraryStatus::Mapped))
+    std::string error;
+    const auto status = module.library.status(error);
+    if (!error.empty())
+        return {false, std::move(error)};
+    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Found)
+        && !ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
         return {false, "The library is still mapped by the dynamic loader."};
     return {true, "Unloaded."};
 }

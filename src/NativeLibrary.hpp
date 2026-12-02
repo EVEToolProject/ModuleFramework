@@ -15,6 +15,6 @@ public:
     virtual void* open(const std::filesystem::path& path, std::string& error) = 0;
     virtual bool close(void* handle, std::string& error) = 0;
     virtual void* symbol(void* handle, const char* name, std::string& error) = 0;
-    virtual bool isMapped(const std::filesystem::path& path) const noexcept = 0;
+    virtual bool isNotMapped(std::string_view filename, std::string& error) const = 0;
 };
 }

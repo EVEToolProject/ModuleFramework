@@ -16,10 +16,15 @@ ModuleFramework::Detail::DynamicLibrary::~DynamicLibrary()
 
 bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::filesystem::path>& directories)
 {
-    if (ModuleFramework::hasStatus(this->status(), ModuleFramework::LibraryStatus::Mapped))
+    if (!this->discoveredPath.empty())
     {
-        this->lastError = "The library is still mapped.";
-        return false;
+        const auto status = this->status(this->lastError);
+        if (!ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
+        {
+            if (this->lastError.empty())
+                this->lastError = "The library is still mapped.";
+            return false;
+        }
     }
 
     const auto filename = this->native.filename(this->id);
@@ -42,20 +47,21 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
 
 bool ModuleFramework::Detail::DynamicLibrary::open()
 {
-    const auto status = this->status();
-    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Opened))
+    if (this->handle)
     {
         this->lastError = "The library is already open.";
-        return false;
-    }
-    if (ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::Mapped))
-    {
-        this->lastError = "The library is still mapped.";
         return false;
     }
     if (this->discoveredPath.empty())
     {
         this->lastError = "The library was not found.";
+        return false;
+    }
+    const auto status = this->status(this->lastError);
+    if (!ModuleFramework::hasStatus(status, ModuleFramework::LibraryStatus::NotMapped))
+    {
+        if (this->lastError.empty())
+            this->lastError = "The library is still mapped.";
         return false;
     }
 
@@ -96,13 +102,18 @@ void* ModuleFramework::Detail::DynamicLibrary::symbol(const char* name)
     return this->native.symbol(this->handle, name, this->lastError);
 }
 
-ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status() const noexcept
+ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status(std::string& error) const
 {
-    auto status = this->discoveredPath.empty() ? ModuleFramework::LibraryStatus::None : ModuleFramework::LibraryStatus::Found;
+    error.clear();
+    if (this->discoveredPath.empty())
+        return ModuleFramework::LibraryStatus::None;
+
+    const auto status = ModuleFramework::LibraryStatus::Found;
     if (this->handle)
-        return status | ModuleFramework::LibraryStatus::Opened | ModuleFramework::LibraryStatus::Mapped;
-    if (!this->discoveredPath.empty() && this->native.isMapped(this->discoveredPath))
-        return status | ModuleFramework::LibraryStatus::Mapped;
+        return status | ModuleFramework::LibraryStatus::Opened;
+
+    if (this->native.isNotMapped(this->discoveredPath.filename().string(), error))
+        return status | ModuleFramework::LibraryStatus::NotMapped;
     return status;
 }
 

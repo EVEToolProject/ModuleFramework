@@ -1,7 +1,5 @@
 #include "LinuxNativeLibrary.hpp"
 
-#include <cstdlib>
-#include <cstring>
 #include <dlfcn.h>
 #include <link.h>
 
@@ -13,22 +11,19 @@ void recordError(std::string& error)
     error = message ? message : "Dynamic loader operation failed.";
 }
 
-int matchMapping(struct dl_phdr_info* info, std::size_t, void* context) noexcept
+int matchFilename(struct dl_phdr_info* info, std::size_t, void* context) noexcept
 {
-    const auto& path = *static_cast<const std::filesystem::path*>(context);
-    const char* name = info->dlpi_name;
-    if (!name || !*name)
+    if (!info || !info->dlpi_name)
+        return 2;
+
+    const auto& filename = *static_cast<const std::string_view*>(context);
+    const std::string_view path(info->dlpi_name);
+    if (path.empty())
         return 0;
 
-    if (std::strcmp(name, path.c_str()) == 0)
-        return 1;
-
-    // The loader can retain the spelling used by another dlopen caller.
-    // Exact matching above also works after the file is removed or replaced.
-    char* resolved = ::realpath(name, nullptr);
-    const bool matches = resolved && std::strcmp(resolved, path.c_str()) == 0;
-    std::free(resolved);
-    return matches ? 1 : 0;
+    const auto separator = path.find_last_of('/');
+    const auto name = separator == std::string_view::npos ? path : path.substr(separator + 1);
+    return name == filename ? 1 : 0;
 }
 }
 
@@ -73,11 +68,23 @@ void* ModuleFramework::Detail::LinuxNativeLibrary::symbol(void* handle, const ch
     return result;
 }
 
-bool ModuleFramework::Detail::LinuxNativeLibrary::isMapped(
-    const std::filesystem::path& path) const noexcept
+bool ModuleFramework::Detail::LinuxNativeLibrary::isNotMapped(
+    std::string_view filename, std::string& error) const
 {
-    if (path.empty())
+    if (filename.empty() || filename == "." || filename == ".."
+        || filename.find('/') != std::string_view::npos || filename.find('\0') != std::string_view::npos)
+    {
+        error = "Invalid library filename.";
         return false;
+    }
 
-    return ::dl_iterate_phdr(::matchMapping, const_cast<std::filesystem::path*>(&path)) != 0;
+    const int result = ::dl_iterate_phdr(::matchFilename, &filename);
+    if (result != 0 && result != 1)
+    {
+        error = "Could not determine whether the library is mapped.";
+        return false;
+    }
+
+    error.clear();
+    return result == 0;
 }

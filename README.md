@@ -31,13 +31,16 @@ in priority order. On Linux, discovery checks lib<ID>.so in each directory.
 Optional configuration files list one directory per line; relative paths are
 resolved from the file's directory. Blank lines and comments are ignored.
 Loading rechecks discovery, validates metadata, and never reopens a still-mapped
-library. The status flags Found, Opened, and Mapped describe the library; the
-module object is distinct from the library handle. Discovery stores a canonical
-absolute path. Linux checks the current loader's object names by exact path or
-resolved path, without retaining a mapping snapshot or acquiring a handle.
-This detects a library even before its first managed open. Alternative hard-link
-names, changed aliases, relative names after a working-directory change, and
-separate loader namespaces are not guaranteed to be recognized. Call shutdown on the owning
+library. The status flags Found, Opened, and NotMapped describe the library;
+the module object is distinct from its handle. Discovery stores a canonical
+absolute path, which is also used for loading. Linux compares only the basename
+of that path against names reported by the dynamic loader. This needs no file
+identity or mapping snapshot and supports managed symlinks. The previous path
+is retained until its filename is confirmed unmapped. A matching basename
+blocks loading even when another directory contains the file. An unknown
+mapping status also blocks loading and is reported separately. External loads
+under different basenames or loader namespaces are outside the supported
+contract. Call shutdown on the owning
 thread before destroying host consumer contexts.
 
 Run manager operations and visits on a single owning thread. Consumers declare

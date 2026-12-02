@@ -23,6 +23,7 @@ struct ModuleInfo
     std::optional<ModuleFramework::Version> version;
     std::filesystem::path path;
     ModuleFramework::LibraryStatus status;
+    std::string statusError;
 };
 
 struct Result

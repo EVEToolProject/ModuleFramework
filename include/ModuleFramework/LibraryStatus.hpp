@@ -9,7 +9,7 @@ enum class LibraryStatus : std::uint8_t
     None = 0,
     Found = 1 << 0,
     Opened = 1 << 1,
-    Mapped = 1 << 2
+    NotMapped = 1 << 2
 };
 
 constexpr ModuleFramework::LibraryStatus operator|(ModuleFramework::LibraryStatus left,
