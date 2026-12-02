@@ -4,6 +4,8 @@
 #include "LinuxNativeLibrary.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <dlfcn.h>
 #include <iostream>
 
@@ -16,14 +18,23 @@ bool check(bool condition, const char* message)
     return condition;
 }
 
+std::array<std::byte, 19> testPayload()
+{
+    std::array<std::byte, 19> payload{};
+    const std::uint32_t version[] = {1, 0};
+    std::memcpy(payload.data(), version, sizeof(version));
+    std::memcpy(payload.data() + sizeof(version), "TestModule", sizeof("TestModule"));
+    return payload;
+}
+
+bool matchesTestPayload(std::span<const std::byte> payload)
+{
+    return std::ranges::equal(payload, ::testPayload());
+}
+
 class MockNativeLibrary final : public ModuleFramework::Detail::NativeLibrary
 {
 public:
-    std::filesystem::path filename(std::string_view id) const override
-    {
-        return "lib" + std::string(id) + ".so";
-    }
-
     void* open(const std::filesystem::path&, std::string& error) override
     {
         ++this->openCalls;
@@ -55,28 +66,35 @@ public:
         return nullptr;
     }
 
-    bool isNotMapped(std::string_view, std::string& error) const override
+    void* findLoadedLibrary(const ModuleFramework::Detail::MetadataPredicate& predicate,
+                            std::string& error) const override
     {
         if (this->failStatus)
         {
             error = "mapping check failed";
-            return false;
+            return nullptr;
         }
         error.clear();
-        return !this->mapped;
+        const auto payload = ::testPayload();
+        return this->mapped && predicate(payload) ? &this->token : nullptr;
     }
 
-    std::optional<ModuleFramework::Metadata> readMetadata(
-        const std::filesystem::path&, std::string& error) const override
+    bool scanMetadata(const std::filesystem::path&, const ModuleFramework::Detail::MetadataCallback& callback,
+                      std::string& error) const override
     {
+        const auto payload = ::testPayload();
+        callback(payload);
         error.clear();
-        return ModuleFramework::Metadata{"TestModule", {1, 0}};
+        return true;
     }
 
-    std::optional<ModuleFramework::Metadata> readMetadata(void*, std::string& error) const override
+    bool scanMetadata(void*, const ModuleFramework::Detail::MetadataCallback& callback,
+                      std::string& error) const override
     {
+        const auto payload = ::testPayload();
+        callback(payload);
         error.clear();
-        return ModuleFramework::Metadata{"TestModule", {1, 0}};
+        return true;
     }
 
     int openCalls = 0;
@@ -88,7 +106,7 @@ public:
     bool failStatus = false;
 
 private:
-    int token = 0;
+    mutable int token = 0;
 };
 
 bool testMock(const std::filesystem::path& directory)
@@ -152,14 +170,16 @@ bool testIdentity(const std::filesystem::path& directory)
 {
     ModuleFramework::Detail::LinuxNativeLibrary native;
     std::string error;
-    if (!::check(!native.isNotMapped("", error) && !error.empty(), "invalid ID")
-        || !::check(native.isNotMapped("TestModule", error) && error.empty(), "initially unmapped"))
+    if (!::check(!native.findLoadedLibrary(::matchesTestPayload, error) && error.empty(), "initially unmapped"))
         return false;
 
     const auto target = directory / "libTestModule.so";
-    const auto metadata = native.readMetadata(target, error);
-    if (!::check(metadata && metadata->id == "TestModule" && metadata->version.major == 1
-        && metadata->version.minor == 0 && error.empty(), "metadata before dlopen"))
+    bool matched = false;
+    const bool scanned = native.scanMetadata(target, [&matched](std::span<const std::byte> payload) {
+        matched = ::matchesTestPayload(payload);
+        return false;
+    }, error);
+    if (!::check(scanned && matched && error.empty(), "raw metadata before dlopen"))
         return false;
 
     std::error_code filesystemError;
@@ -173,21 +193,23 @@ bool testIdentity(const std::filesystem::path& directory)
     ModuleFramework::Detail::DynamicLibrary library(native, "TestModule");
     const bool blocked = ::check(external != nullptr, "load renamed copy")
         && ::check(library.status(error) == ModuleFramework::LibraryStatus::None && error.empty(), "mapped before discovery")
-        && ::check(library.discover({directory}), "discover while mapped")
+        && ::check(library.discover({temporary}) && library.path().filename() == "renamed.so", "discover renamed library while mapped")
         && ::check(!library.Load(&error) && !error.empty(), "same ID with different filename blocks Load");
     const bool released = !external || ::dlclose(external) == 0;
 
+    std::filesystem::remove(renamed, filesystemError);
     std::filesystem::create_symlink(std::filesystem::canonical(target, filesystemError),
                                     temporary / "libTestModule.so", filesystemError);
     bool result = blocked && released && !filesystemError
         && ::check(library.discover({temporary}), "discover through symlink")
         && ::check(library.Load(&error) && error.empty(), "load through symlink")
-        && ::check(!native.isNotMapped("TestModule", error) && error.empty(), "identity in RAM");
+        && ::check(native.findLoadedLibrary(::matchesTestPayload, error) && error.empty(), "identity in RAM");
     result = ::check(library.close(), "close symlink target") && result;
-    result = ::check(native.isNotMapped("TestModule", error) && error.empty(), "identity unmapped") && result;
+    result = ::check(!native.findLoadedLibrary(::matchesTestPayload, error) && error.empty(), "identity unmapped") && result;
 
     std::filesystem::remove(temporary / "libTestModule.so", filesystemError);
-    std::filesystem::create_symlink(renamed, temporary / "libWrongId.so", filesystemError);
+    std::filesystem::create_symlink(std::filesystem::canonical(target, filesystemError),
+                                    temporary / "libWrongId.so", filesystemError);
     ModuleFramework::Detail::DynamicLibrary wrong(native, "WrongId");
     result = ::check(!wrong.discover({temporary}) && !wrong.error().empty(), "reject wrong identity") && result;
     std::filesystem::remove_all(temporary, filesystemError);

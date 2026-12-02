@@ -2,6 +2,9 @@
 
 #include "NativeLibrary.hpp"
 #include <ModuleFramework/LibraryStatus.hpp>
+#include <ModuleFramework/Module.hpp>
+
+#include <optional>
 
 #include <vector>
 
@@ -33,6 +36,7 @@ public:
 
 private:
     bool open();
+    bool isNotMapped(std::string& error) const;
     void* symbol(const char* name);
 
     ModuleFramework::Detail::NativeLibrary& native;

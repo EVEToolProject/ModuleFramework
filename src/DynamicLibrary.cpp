@@ -1,6 +1,39 @@
 #include "DynamicLibrary.hpp"
 
+#include <algorithm>
+#include <cstring>
+#include <string_view>
 #include <utility>
+
+namespace
+{
+struct IdentityView
+{
+    std::string_view id;
+    ModuleFramework::Version version;
+};
+
+std::optional<::IdentityView> parseMetadata(std::span<const std::byte> payload) noexcept
+{
+    constexpr auto versionSize = 2 * sizeof(std::uint32_t);
+    if (payload.size() <= versionSize + 1)
+        return std::nullopt;
+    ::IdentityView identity{};
+    std::memcpy(&identity.version.major, payload.data(), sizeof(std::uint32_t));
+    std::memcpy(&identity.version.minor, payload.data() + sizeof(std::uint32_t), sizeof(std::uint32_t));
+    const std::string_view id(reinterpret_cast<const char*>(payload.data() + versionSize),
+                              payload.size() - versionSize);
+    if (id.back() != '\0')
+        return std::nullopt;
+    identity.id = id.substr(0, id.size() - 1);
+    if (identity.id == "." || identity.id == ".." || !std::ranges::all_of(identity.id, [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+    }))
+        return std::nullopt;
+    return identity;
+}
+}
 
 ModuleFramework::Detail::DynamicLibrary::DynamicLibrary(
     ModuleFramework::Detail::NativeLibrary& native, std::string id)
@@ -24,25 +57,44 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
 
     this->discoveredPath.clear();
     this->discoveredVersion.reset();
-    const auto filename = this->native.filename(this->id);
     for (const auto& directory : directories)
     {
         std::error_code error;
-        const auto candidate = std::filesystem::canonical(directory / filename, error);
-        if (!error && std::filesystem::is_regular_file(candidate, error) && !error)
+        std::vector<std::filesystem::path> candidates;
+        std::filesystem::directory_iterator iterator(directory, error);
+        const std::filesystem::directory_iterator end;
+        for (; !error && iterator != end; iterator.increment(error))
         {
-            const auto metadata = this->native.readMetadata(candidate, this->lastError);
-            if (!metadata)
-                return false;
-            if (metadata->id != this->id)
+            std::error_code fileError;
+            if (iterator->is_regular_file(fileError) && !fileError)
+                candidates.push_back(iterator->path());
+        }
+        // Preserve directory priority and make duplicate-ID selection deterministic.
+        std::ranges::sort(candidates);
+        for (const auto& candidate : candidates)
+        {
+            std::error_code fileError;
+            const auto path = std::filesystem::canonical(candidate, fileError);
+            if (fileError)
+                continue;
+            std::optional<ModuleFramework::Version> version;
+            std::string scanError;
+            const bool scanned = this->native.scanMetadata(path, [this, &version](std::span<const std::byte> payload) {
+                const auto metadata = ::parseMetadata(payload);
+                if (metadata && metadata->id == this->id)
+                {
+                    version = metadata->version;
+                    return false;
+                }
+                return true;
+            }, scanError);
+            if (scanned && version)
             {
-                this->lastError = "The binary's module identity does not match registration.";
-                return false;
+                this->discoveredPath = path;
+                this->discoveredVersion = version;
+                this->lastError.clear();
+                return true;
             }
-            this->discoveredPath = candidate;
-            this->discoveredVersion = metadata->version;
-            this->lastError.clear();
-            return true;
         }
     }
 
@@ -51,10 +103,27 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
     return false;
 }
 
+bool ModuleFramework::Detail::DynamicLibrary::isNotMapped(std::string& error) const
+{
+    bool invalidMetadata = false;
+    const auto* address = this->native.findLoadedLibrary([this, &invalidMetadata](std::span<const std::byte> payload) {
+        const auto metadata = ::parseMetadata(payload);
+        if (!metadata)
+        {
+            invalidMetadata = true;
+            return false;
+        }
+        return metadata->id == this->id;
+    }, error);
+    if (invalidMetadata && error.empty())
+        error = "Invalid loaded module metadata.";
+    return !address && error.empty();
+}
+
 bool ModuleFramework::Detail::DynamicLibrary::Load(std::string* error)
 {
     bool success = false;
-    if (this->native.isNotMapped(this->id, this->lastError))
+    if (this->isNotMapped(this->lastError))
         success = this->open();
     else if (this->lastError.empty())
         this->lastError = "The module is already mapped.";
@@ -81,10 +150,15 @@ bool ModuleFramework::Detail::DynamicLibrary::open()
         return false;
 
     this->handle = handle;
-    const auto metadata = this->native.readMetadata(handle, this->lastError);
-    if (!metadata || metadata->id != this->id || !this->discoveredVersion
-        || metadata->version.major != this->discoveredVersion->major
-        || metadata->version.minor != this->discoveredVersion->minor)
+    bool matches = false;
+    const bool scanned = this->native.scanMetadata(handle, [this, &matches](std::span<const std::byte> payload) {
+        const auto metadata = ::parseMetadata(payload);
+        matches = metadata && metadata->id == this->id && this->discoveredVersion
+            && metadata->version.major == this->discoveredVersion->major
+            && metadata->version.minor == this->discoveredVersion->minor;
+        return false;
+    }, this->lastError);
+    if (!scanned || !matches)
     {
         if (this->lastError.empty())
             this->lastError = "The loaded module metadata differs from discovery.";
@@ -135,7 +209,7 @@ ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status(s
     if (this->handle)
         return status | ModuleFramework::LibraryStatus::Opened;
 
-    if (this->native.isNotMapped(this->id, error))
+    if (this->isNotMapped(error))
         return status | ModuleFramework::LibraryStatus::NotMapped;
     return status;
 }
