@@ -36,11 +36,10 @@ public:
 
 private:
     bool open();
-    bool isNotMapped(std::string& error) const;
     void* symbol(const char* name);
 
     ModuleFramework::Detail::NativeLibrary& native;
-    std::string id;
+    std::uint32_t id;
     std::filesystem::path discoveredPath;
     std::optional<ModuleFramework::Version> discoveredVersion;
     void* handle = nullptr;

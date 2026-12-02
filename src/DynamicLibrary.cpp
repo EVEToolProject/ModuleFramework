@@ -81,16 +81,11 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
     return false;
 }
 
-bool ModuleFramework::Detail::DynamicLibrary::isNotMapped(std::string& error) const
-{
-    const auto* address = this->native.findLoadedLibrary(this->id, error);
-    return !address && error.empty();
-}
-
 bool ModuleFramework::Detail::DynamicLibrary::Load(std::string* error)
 {
     bool success = false;
-    if (this->isNotMapped(this->lastError))
+    const auto* address = this->native.findLoadedLibrary(this->id, this->lastError);
+    if (!address && this->lastError.empty())
         success = this->open();
     else if (this->lastError.empty())
         this->lastError = "The module is already mapped.";
@@ -157,7 +152,8 @@ ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status(s
     if (this->handle)
         return status | ModuleFramework::LibraryStatus::Opened;
 
-    if (this->isNotMapped(error))
+    const auto* address = this->native.findLoadedLibrary(this->id, error);
+    if (!address && error.empty())
         return status | ModuleFramework::LibraryStatus::NotMapped;
     return status;
 }
