@@ -1,5 +1,7 @@
 #include "LinuxNativeLibrary.hpp"
 
+#include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <link.h>
 
@@ -13,8 +15,20 @@ void recordError(std::string& error)
 
 int matchMapping(struct dl_phdr_info* info, std::size_t, void* context) noexcept
 {
-    const auto& mapping = *static_cast<const ModuleFramework::Detail::Mapping*>(context);
-    return info->dlpi_addr == mapping.address && mapping.name == info->dlpi_name;
+    const auto& path = *static_cast<const std::filesystem::path*>(context);
+    const char* name = info->dlpi_name;
+    if (!name || !*name)
+        return 0;
+
+    if (std::strcmp(name, path.c_str()) == 0)
+        return 1;
+
+    // The loader can retain the spelling used by another dlopen caller.
+    // Exact matching above also works after the file is removed or replaced.
+    char* resolved = ::realpath(name, nullptr);
+    const bool matches = resolved && std::strcmp(resolved, path.c_str()) == 0;
+    std::free(resolved);
+    return matches ? 1 : 0;
 }
 }
 
@@ -59,22 +73,11 @@ void* ModuleFramework::Detail::LinuxNativeLibrary::symbol(void* handle, const ch
     return result;
 }
 
-std::optional<ModuleFramework::Detail::Mapping> ModuleFramework::Detail::LinuxNativeLibrary::mapping(
-    void* handle, std::string& error)
-{
-    struct link_map* mapping = nullptr;
-    ::dlerror();
-    if (::dlinfo(handle, RTLD_DI_LINKMAP, &mapping) != 0)
-    {
-        ::recordError(error);
-        return std::nullopt;
-    }
-    error.clear();
-    return ModuleFramework::Detail::Mapping{mapping->l_addr, mapping->l_name};
-}
-
 bool ModuleFramework::Detail::LinuxNativeLibrary::isMapped(
-    const ModuleFramework::Detail::Mapping& mapping) const noexcept
+    const std::filesystem::path& path) const noexcept
 {
-    return ::dl_iterate_phdr(::matchMapping, const_cast<ModuleFramework::Detail::Mapping*>(&mapping)) != 0;
+    if (path.empty())
+        return false;
+
+    return ::dl_iterate_phdr(::matchMapping, const_cast<std::filesystem::path*>(&path)) != 0;
 }

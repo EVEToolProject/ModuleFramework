@@ -26,7 +26,7 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
     for (const auto& directory : directories)
     {
         std::error_code error;
-        const auto candidate = std::filesystem::absolute(directory / filename, error);
+        const auto candidate = std::filesystem::canonical(directory / filename, error);
         if (!error && std::filesystem::is_regular_file(candidate, error) && !error)
         {
             this->discoveredPath = candidate;
@@ -64,7 +64,6 @@ bool ModuleFramework::Detail::DynamicLibrary::open()
         return false;
 
     this->handle = handle;
-    this->lastMapping.reset();
     this->lastError.clear();
     return true;
 }
@@ -73,12 +72,10 @@ bool ModuleFramework::Detail::DynamicLibrary::close()
 {
     if (this->handle)
     {
-        auto mapping = this->native.mapping(this->handle, this->lastError);
-        if (!mapping || !this->native.close(this->handle, this->lastError))
+        if (!this->native.close(this->handle, this->lastError))
             return false;
 
         this->handle = nullptr;
-        this->lastMapping = std::move(mapping);
     }
     this->lastError.clear();
     return true;
@@ -104,7 +101,7 @@ ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status()
     auto status = this->discoveredPath.empty() ? ModuleFramework::LibraryStatus::None : ModuleFramework::LibraryStatus::Found;
     if (this->handle)
         return status | ModuleFramework::LibraryStatus::Opened | ModuleFramework::LibraryStatus::Mapped;
-    if (this->lastMapping && this->native.isMapped(*this->lastMapping))
+    if (!this->discoveredPath.empty() && this->native.isMapped(this->discoveredPath))
         return status | ModuleFramework::LibraryStatus::Mapped;
     return status;
 }

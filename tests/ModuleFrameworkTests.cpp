@@ -55,18 +55,7 @@ public:
         return nullptr;
     }
 
-    std::optional<ModuleFramework::Detail::Mapping> mapping(void*, std::string& error) override
-    {
-        if (this->failMapping)
-        {
-            error = "mapping failed";
-            return std::nullopt;
-        }
-        error.clear();
-        return ModuleFramework::Detail::Mapping{1, "mock"};
-    }
-
-    bool isMapped(const ModuleFramework::Detail::Mapping&) const noexcept override
+    bool isMapped(const std::filesystem::path&) const noexcept override
     {
         return this->mapped;
     }
@@ -76,7 +65,6 @@ public:
     int symbolCalls = 0;
     bool failOpen = false;
     bool failClose = false;
-    bool failMapping = false;
     bool mapped = false;
 
 private:
@@ -95,6 +83,15 @@ bool testMock(const std::filesystem::path& directory)
         || !::check(library.discover({directory}) && library.status() == found, "discovery"))
         return false;
 
+    native.mapped = true;
+    const auto path = library.path();
+    if (!::check(library.status() == (found | ModuleFramework::LibraryStatus::Mapped), "mapping before first open")
+        || !::check(!library.open() && native.openCalls == 0, "reject external mapping")
+        || !::check(!library.discover({}) && library.path() == path, "preserve mapped path")
+        || !::check(library.close() && native.closeCalls == 0 && library.error().empty(), "no owned handle to close"))
+        return false;
+    native.mapped = false;
+
     native.failOpen = true;
     if (!::check(!library.open() && library.status() == found && library.error() == "open failed", "failed open"))
         return false;
@@ -104,10 +101,6 @@ bool testMock(const std::filesystem::path& directory)
         || !::check(!library.function<void (*)()>("missing") && library.error() == "symbol failed", "symbol error"))
         return false;
 
-    native.failMapping = true;
-    if (!::check(!library.close() && library.status() == opened && native.closeCalls == 0, "mapping failure"))
-        return false;
-    native.failMapping = false;
     native.failClose = true;
     if (!::check(!library.close() && library.status() == opened && library.error() == "close failed", "close failure"))
         return false;
@@ -131,8 +124,22 @@ bool testManager(const std::filesystem::path& directory)
         || !::check(!manager.load("TestModule").ok, "missing search path"))
         return false;
 
+    // Load using a non-canonical spelling before the manager has discovered the module.
+    auto* firstExternal = ::dlopen((directory / "." / "libTestModule.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!::check(firstExternal != nullptr, "external handle before discovery"))
+        return false;
     manager.addSearchPath(directory);
     manager.addSearchPath(directory);
+
+    const auto beforeLoad = manager.modules();
+    const auto firstRecord = std::ranges::find(beforeLoad, "TestModule", &ModuleFramework::ModuleInfo::id);
+    const bool detected = ::check(firstRecord != beforeLoad.end()
+        && firstRecord->status == (ModuleFramework::LibraryStatus::Found | ModuleFramework::LibraryStatus::Mapped),
+        "mapping detected before first manager load")
+        && ::check(!manager.load("TestModule").ok, "reject first load while mapped");
+    const bool firstReleased = ::check(::dlclose(firstExternal) == 0, "release first external handle");
+    if (!detected || !firstReleased)
+        return false;
     if (!::check(manager.searchPaths().size() == 1, "deduplicate paths")
         || !::check(!manager.load("MissingModule").ok, "missing module")
         || !::check(!manager.load("TestModule", ModuleFramework::Version{2, 0}).ok, "incompatible version")

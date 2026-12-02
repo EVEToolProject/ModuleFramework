@@ -32,7 +32,12 @@ Optional configuration files list one directory per line; relative paths are
 resolved from the file's directory. Blank lines and comments are ignored.
 Loading rechecks discovery, validates metadata, and never reopens a still-mapped
 library. The status flags Found, Opened, and Mapped describe the library; the
-module object is distinct from the library handle. Call shutdown on the owning
+module object is distinct from the library handle. Discovery stores a canonical
+absolute path. Linux checks the current loader's object names by exact path or
+resolved path, without retaining a mapping snapshot or acquiring a handle.
+This detects a library even before its first managed open. Alternative hard-link
+names, changed aliases, relative names after a working-directory change, and
+separate loader namespaces are not guaranteed to be recognized. Call shutdown on the owning
 thread before destroying host consumer contexts.
 
 Run manager operations and visits on a single owning thread. Consumers declare

@@ -37,7 +37,6 @@ private:
     std::string id;
     std::filesystem::path discoveredPath;
     void* handle = nullptr;
-    std::optional<ModuleFramework::Detail::Mapping> lastMapping;
     std::string lastError;
 };
 }
