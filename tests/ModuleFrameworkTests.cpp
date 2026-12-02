@@ -1,0 +1,174 @@
+#include <ModuleFramework/ModuleManager.hpp>
+
+#include "DynamicLibrary.hpp"
+#include "LinuxNativeLibrary.hpp"
+
+#include <algorithm>
+#include <dlfcn.h>
+#include <iostream>
+
+namespace
+{
+bool check(bool condition, const char* message)
+{
+    if (!condition)
+        std::cerr << message << '\n';
+    return condition;
+}
+
+class MockNativeLibrary final : public ModuleFramework::Detail::NativeLibrary
+{
+public:
+    std::filesystem::path filename(std::string_view id) const override
+    {
+        return "lib" + std::string(id) + ".so";
+    }
+
+    void* open(const std::filesystem::path&, std::string& error) override
+    {
+        ++this->openCalls;
+        if (this->failOpen)
+        {
+            error = "open failed";
+            return nullptr;
+        }
+        error.clear();
+        return &this->token;
+    }
+
+    bool close(void*, std::string& error) override
+    {
+        ++this->closeCalls;
+        if (this->failClose)
+        {
+            error = "close failed";
+            return false;
+        }
+        error.clear();
+        return true;
+    }
+
+    void* symbol(void*, const char*, std::string& error) override
+    {
+        ++this->symbolCalls;
+        error = "symbol failed";
+        return nullptr;
+    }
+
+    std::optional<ModuleFramework::Detail::Mapping> mapping(void*, std::string& error) override
+    {
+        if (this->failMapping)
+        {
+            error = "mapping failed";
+            return std::nullopt;
+        }
+        error.clear();
+        return ModuleFramework::Detail::Mapping{1, "mock"};
+    }
+
+    bool isMapped(const ModuleFramework::Detail::Mapping&) const noexcept override
+    {
+        return this->mapped;
+    }
+
+    int openCalls = 0;
+    int closeCalls = 0;
+    int symbolCalls = 0;
+    bool failOpen = false;
+    bool failClose = false;
+    bool failMapping = false;
+    bool mapped = false;
+
+private:
+    int token = 0;
+};
+
+bool testMock(const std::filesystem::path& directory)
+{
+    ::MockNativeLibrary native;
+    ModuleFramework::Detail::DynamicLibrary library(native, "TestModule");
+    const auto found = ModuleFramework::LibraryStatus::Found;
+    const auto opened = found | ModuleFramework::LibraryStatus::Opened | ModuleFramework::LibraryStatus::Mapped;
+
+    if (!::check(library.status() == ModuleFramework::LibraryStatus::None, "initial status")
+        || !::check(!library.function<void (*)()>("missing") && native.symbolCalls == 0, "closed symbol lookup")
+        || !::check(library.discover({directory}) && library.status() == found, "discovery"))
+        return false;
+
+    native.failOpen = true;
+    if (!::check(!library.open() && library.status() == found && library.error() == "open failed", "failed open"))
+        return false;
+    native.failOpen = false;
+    if (!::check(library.open() && library.status() == opened && library.error().empty(), "successful open")
+        || !::check(!library.open() && library.status() == opened && native.openCalls == 2, "repeat open")
+        || !::check(!library.function<void (*)()>("missing") && library.error() == "symbol failed", "symbol error"))
+        return false;
+
+    native.failMapping = true;
+    if (!::check(!library.close() && library.status() == opened && native.closeCalls == 0, "mapping failure"))
+        return false;
+    native.failMapping = false;
+    native.failClose = true;
+    if (!::check(!library.close() && library.status() == opened && library.error() == "close failed", "close failure"))
+        return false;
+    native.failClose = false;
+    native.mapped = true;
+    if (!::check(library.close() && library.status() == (found | ModuleFramework::LibraryStatus::Mapped)
+        && library.error().empty(), "successful close with retained mapping")
+        || !::check(!library.open() && native.openCalls == 2, "reject mapped reopen"))
+        return false;
+
+    native.mapped = false;
+    return ::check(library.status() == found && library.open() && library.close(), "reopen after unmapping");
+}
+
+bool testManager(const std::filesystem::path& directory)
+{
+    auto& manager = ModuleFramework::ModuleManager::instance();
+    if (!::check(manager.registerModules({"MissingModule", "TestModule"}), "register")
+        || !::check(manager.registerModules({"TestModule"}), "duplicate register")
+        || !::check(manager.modules().size() == 2, "persistent registrations")
+        || !::check(!manager.load("TestModule").ok, "missing search path"))
+        return false;
+
+    manager.addSearchPath(directory);
+    manager.addSearchPath(directory);
+    if (!::check(manager.searchPaths().size() == 1, "deduplicate paths")
+        || !::check(!manager.load("MissingModule").ok, "missing module")
+        || !::check(!manager.load("TestModule", ModuleFramework::Version{2, 0}).ok, "incompatible version")
+        || !::check(manager.load("TestModule", ModuleFramework::Version{1, 0}).ok, "load")
+        || !::check(manager.modules().size() == 3, "module registered its dependency"))
+        return false;
+
+    auto* external = ::dlopen((directory / "libTestModule.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!::check(external != nullptr, "external handle"))
+        return false;
+
+    const auto unload = manager.unload("TestModule");
+    const auto records = manager.modules();
+    const auto record = std::ranges::find(records, "TestModule", &ModuleFramework::ModuleInfo::id);
+    const bool retained = ::check(!unload.ok && !manager.isLoaded("TestModule"), "unload with external handle")
+        && ::check(record != records.end()
+            && record->status == (ModuleFramework::LibraryStatus::Found | ModuleFramework::LibraryStatus::Mapped),
+            "retained mapping status")
+        && ::check(!manager.load("TestModule").ok, "reject load while mapped");
+    const bool released = ::check(::dlclose(external) == 0, "release external handle");
+    if (!retained || !released)
+        return false;
+
+    return ::check(manager.load("TestModule").ok, "reopen after external release")
+        && ::check(manager.reload("TestModule").ok, "hot reload")
+        && ::check(manager.unload("TestModule").ok, "unload")
+        && ::check(manager.modules().size() == 3, "registrations survive unload");
+}
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 2)
+        return 1;
+    const std::filesystem::path directory(argv[1]);
+    const bool result = ::testMock(directory) && ::testManager(directory);
+    ModuleFramework::ModuleManager::instance().shutdown();
+    return result ? 0 : 1;
+}

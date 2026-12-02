@@ -45,3 +45,15 @@ Keep the cleanup context alive while its export is held. Unload can be retried
 if a consumer retains an export, a visit is active, or the library remains
 mapped. For GCC-built plugins, compile with `-fno-gnu-unique` to avoid
 loader pinning from GNU unique symbols.
+
+## Regression tests
+
+```sh
+cmake -S . -B build -DMODULEFRAMEWORK_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The tests exercise a mock native loader and a real Linux module, including
+failed operations, persistent registration, reentrant dependency registration,
+external loader references, and unloading/reopening.
