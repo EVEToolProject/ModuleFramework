@@ -23,37 +23,16 @@ public:
         std::unique_ptr<ModuleFramework::Detail::IExportCleanup> (*factory)(
             std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
             void (*)(void*) noexcept, void*) noexcept);
-    bool visit(void* context, void (*visitor)(void*) noexcept) noexcept;
+    ModuleFramework::Detail::ActiveCall acquireAccess() noexcept;
 
 private:
-    class ActiveCall
-    {
-    public:
-        explicit ActiveCall(ModuleFramework::Detail::RegisteredModule& module) noexcept
-            : module(module)
-        {
-            ++this->module.activeCalls;
-        }
-
-        ~ActiveCall()
-        {
-            --this->module.activeCalls;
-        }
-
-        ActiveCall(const ModuleFramework::Detail::RegisteredModule::ActiveCall&) = delete;
-        ModuleFramework::Detail::RegisteredModule::ActiveCall& operator=(
-            const ModuleFramework::Detail::RegisteredModule::ActiveCall&) = delete;
-    private:
-        ModuleFramework::Detail::RegisteredModule& module;
-    };
     void destroyInstance() noexcept;
     std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native;
     ModuleFramework::Detail::DynamicLibrary library;
     decltype(&::module_framework_destroy_v1) destroy = nullptr;
     ModuleFramework::Module* instance = nullptr;
     std::vector<std::weak_ptr<ModuleFramework::Detail::IExportCleanup>> exports;
-    std::size_t activeCalls = 0;
-    bool changing = false;
+    ModuleFramework::Detail::ModuleAccessLock accessLock;
 };
 
 }

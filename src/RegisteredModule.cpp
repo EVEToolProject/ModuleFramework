@@ -14,7 +14,8 @@ ModuleFramework::Detail::RegisteredModule::~RegisteredModule()
 
 void ModuleFramework::Detail::RegisteredModule::discover(const std::vector<std::filesystem::path>& directories)
 {
-    if (!this->changing)
+    const ModuleFramework::Detail::ExclusiveAccess access(this->accessLock);
+    if (access)
         this->library.discover(directories);
 }
 
@@ -32,17 +33,12 @@ bool ModuleFramework::Detail::RegisteredModule::isLoaded() const noexcept
 
 void ModuleFramework::Detail::RegisteredModule::blockOperations() noexcept
 {
-    this->changing = true;
+    this->accessLock.block();
 }
 
-bool ModuleFramework::Detail::RegisteredModule::visit(void* context, void (*visitor)(void*) noexcept) noexcept
+ModuleFramework::Detail::ActiveCall ModuleFramework::Detail::RegisteredModule::acquireAccess() noexcept
 {
-    if (this->changing)
-        return false;
-
-    const ModuleFramework::Detail::RegisteredModule::ActiveCall call(*this);
-    visitor(context);
-    return true;
+    return ModuleFramework::Detail::ActiveCall(this->accessLock);
 }
 
 void ModuleFramework::Detail::RegisteredModule::destroyInstance() noexcept
@@ -51,32 +47,29 @@ void ModuleFramework::Detail::RegisteredModule::destroyInstance() noexcept
         this->destroy(object);
 }
 
-bool ModuleFramework::Detail::visitExport(const std::shared_ptr<ModuleFramework::Detail::RegisteredModule>& module,
-                                          void* context, void (*visitor)(void*) noexcept) noexcept
+ModuleFramework::Detail::ActiveCall ModuleFramework::Detail::acquireModuleAccess(
+    const std::shared_ptr<ModuleFramework::Detail::RegisteredModule>& module) noexcept
 {
-    return module && module->visit(context, visitor);
+    return module ? module->acquireAccess() : ModuleFramework::Detail::ActiveCall{};
 }
 
 ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::load(
     const std::vector<std::filesystem::path>& directories, std::optional<ModuleFramework::Version> required)
 {
-    if (this->changing || this->instance)
+    const ModuleFramework::Detail::ExclusiveAccess access(this->accessLock);
+    if (!access || this->instance)
         return {false, "The module is already loaded or busy."};
-    this->changing = true;
     if (!this->library.discover(directories))
     {
-        this->changing = false;
         return {false, this->library.error()};
     }
     if (required && !ModuleFramework::isCompatible(*this->library.version(), *required))
     {
-        this->changing = false;
         return {false, "The module version is incompatible."};
     }
     std::string error;
     if (!this->library.Load(&error))
     {
-        this->changing = false;
         return {false, std::move(error)};
     }
 
@@ -93,7 +86,6 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::load(
                 message += " The library is still mapped by the dynamic loader.";
         }
         this->destroy = nullptr;
-        this->changing = false;
         return ModuleFramework::Result{false, std::move(message)};
     };
 
@@ -106,16 +98,14 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::load(
     if (!this->instance)
         return fail("The module could not be created.");
 
-    this->changing = false;
     return {true, "Loaded."};
 }
 
 ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
 {
-    if (this->changing || this->activeCalls != 0)
+    const ModuleFramework::Detail::ExclusiveAccess access(this->accessLock);
+    if (!access)
         return {false, "The module has an active operation."};
-
-    this->changing = true;
     bool cleaned = true;
     for (const auto& reference : this->exports)
     {
@@ -128,7 +118,6 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
     std::erase_if(this->exports, [](const auto& reference) { return reference.expired(); });
     if (!cleaned || !this->exports.empty())
     {
-        this->changing = false;
         return {false, "Consumers still hold exported objects."};
     }
 
@@ -136,11 +125,9 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
     this->destroy = nullptr;
     if (!this->library.close())
     {
-        this->changing = false;
         return {false, this->library.error()};
     }
 
-    this->changing = false;
     std::string error;
     const auto status = this->library.status(error);
     if (!error.empty())
@@ -157,7 +144,8 @@ std::shared_ptr<ModuleFramework::Detail::IExportCleanup> ModuleFramework::Detail
         std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
         void (*)(void*) noexcept, void*) noexcept)
 {
-    if (!factory || !cleanup || this->changing || !this->instance || !this->library.version()
+    const ModuleFramework::Detail::ActiveCall call(this->accessLock);
+    if (!call || !factory || !cleanup || !this->instance || !this->library.version()
         || !ModuleFramework::isCompatible(*this->library.version(), required))
         return {};
 
@@ -165,7 +153,6 @@ std::shared_ptr<ModuleFramework::Detail::IExportCleanup> ModuleFramework::Detail
     if (!owner)
         return {};
 
-    const ModuleFramework::Detail::RegisteredModule::ActiveCall call(*this);
     auto* object = this->instance->findExport(interfaceId);
     if (!object)
         return {};

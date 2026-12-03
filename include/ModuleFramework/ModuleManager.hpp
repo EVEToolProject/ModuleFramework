@@ -70,11 +70,10 @@ public:
         this->reference.reset();
     }
 
-    template<class Visitor>
-    bool visit(Visitor&& visitor) const noexcept
+    [[nodiscard]] ModuleFramework::ExportAccess<Interface> acquire() const noexcept
     {
         const auto entry = this->reference;
-        return entry && entry->visit(std::forward<Visitor>(visitor));
+        return entry ? entry->acquire() : ModuleFramework::ExportAccess<Interface>{};
     }
 
 private:

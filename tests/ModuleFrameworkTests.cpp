@@ -200,51 +200,96 @@ bool testIdentity(const std::filesystem::path& directory)
     return result && ::check(!filesystemError, "remove test directory");
 }
 
+bool testAccessLock()
+{
+    ModuleFramework::Detail::ModuleAccessLock lock;
+    {
+        ModuleFramework::Detail::ActiveCall first(lock);
+        ModuleFramework::Detail::ActiveCall second(lock);
+        ModuleFramework::Detail::ExclusiveAccess exclusive(lock);
+        if (!::check(first && second && !exclusive, "shared access excludes exclusive access"))
+            return false;
+        auto moved = std::move(first);
+        if (!::check(!first && moved, "shared guard transfers ownership"))
+            return false;
+    }
+    {
+        ModuleFramework::Detail::ExclusiveAccess exclusive(lock);
+        ModuleFramework::Detail::ActiveCall shared(lock);
+        if (!::check(exclusive && !shared, "exclusive access excludes shared access"))
+            return false;
+    }
+    {
+        ModuleFramework::Detail::ActiveCall shared(lock);
+        lock.block();
+        ModuleFramework::Detail::ActiveCall denied(lock);
+        if (!::check(shared && !denied, "shutdown blocks new calls but preserves existing access"))
+            return false;
+    }
+    ModuleFramework::Detail::ExclusiveAccess exclusive(lock);
+    ModuleFramework::Detail::ActiveCall shared(lock);
+    return ::check(!exclusive && !shared, "shutdown remains blocked after releasing active calls");
+}
+
 bool testExports(ModuleFramework::ModuleManager& manager)
 {
-    ModuleFramework::Export<::ITestExport> first;
-    first = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
-        static_cast<ModuleFramework::Export<::ITestExport>*>(context)->reset();
-    }, &first);
+    struct CleanupContext
+    {
+        ModuleFramework::Export<::ITestExport> first;
+        bool denied = false;
+    } context;
+
+    context.first = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* pointer) noexcept {
+        auto& context = *static_cast<CleanupContext*>(pointer);
+        context.denied = !context.first.acquire();
+        context.first.reset();
+    }, &context);
 
     int refused = 0;
     auto second = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, [](void* context) noexcept {
         ++*static_cast<int*>(context);
     }, &refused);
 
-    bool activeBlocked = false;
-    int firstValue = 0;
-    if (!::check(first.visit([&](::ITestExport& object) noexcept {
-            firstValue = object.value();
-            activeBlocked = !manager.unload(::testId).ok;
-        }) && firstValue == 42 && activeBlocked, "typed visit and active-call protection"))
-        return false;
+    {
+        auto firstAccess = context.first.acquire();
+        auto secondAccess = second.acquire();
+        if (!::check(firstAccess && secondAccess && firstAccess->value() == 42
+                     && (*firstAccess).value() == 42 && secondAccess->otherValue() == 17,
+                     "one access permits multiple typed calls")
+            || !::check(!manager.unload(::testId).ok && !manager.reload(::testId).ok,
+                        "active accesses block unload and reload")
+            || !::check(refused == 0, "blocked unload does not call cleanup"))
+            return false;
 
-    int secondValue = 0;
-    if (!::check(second.visit([&](::ISecondTestExport& object) noexcept {
-            secondValue = object.otherValue();
-        }) && secondValue == 17, "second typed interface"))
-        return false;
+        auto moved = std::move(firstAccess);
+        secondAccess = {};
+        if (!::check(!firstAccess && moved && !manager.unload(::testId).ok,
+                     "moved access still blocks unload"))
+            return false;
+    }
 
     if (!::check(!manager.unload(::testId).ok && manager.isLoaded(::testId) && refused == 1,
                  "cleanup refusal blocks unload")
-        || !::check(!first.visit([](::ITestExport&) noexcept {}), "released export cannot be visited")
-        || !::check(second.visit([](::ISecondTestExport&) noexcept {}), "refusing export remains usable"))
+        || !::check(context.denied && !context.first.acquire(), "exclusive cleanup blocks new access")
+        || !::check(static_cast<bool>(second.acquire()), "refusing export remains usable"))
         return false;
 
     second.reset();
     if (!::check(manager.unload(::testId).ok, "unload after consumer release")
         || !::check(manager.load(::testId).ok, "load after export cleanup")
-        || !::check(!first.visit([](::ITestExport&) noexcept {}), "old export remains invalid after reload"))
+        || !::check(!context.first.acquire(), "old export remains invalid after reload"))
         return false;
 
-    auto resetDuringVisit = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
-    bool resetBlocked = false;
-    return ::check(resetDuringVisit.visit([&](::ITestExport&) noexcept {
-            resetDuringVisit.reset();
-            resetBlocked = !manager.unload(::testId).ok;
-        }) && resetBlocked, "reset inside active visit still blocks unload")
-        && ::check(!resetDuringVisit.visit([](::ITestExport&) noexcept {}), "reset export invalidated");
+    auto exported = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+    auto access = exported.acquire();
+    exported.reset();
+    if (!::check(access && access->value() == 42 && !exported.acquire(),
+                 "access remains valid after resetting export")
+        || !::check(!manager.unload(::testId).ok, "access keeps module loaded after export reset"))
+        return false;
+
+    access = {};
+    return ::check(manager.reload(::testId).ok, "release permits reload");
 }
 
 bool testManager(const std::filesystem::path& directory)
@@ -311,7 +356,7 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 1;
     const std::filesystem::path directory(argv[1]);
-    const bool result = ::testMock(directory) && ::testIdentity(directory) && ::testManager(directory);
+    const bool result = ::testAccessLock() && ::testMock(directory) && ::testIdentity(directory) && ::testManager(directory);
     ModuleFramework::ModuleManager::instance().shutdown();
     return result ? 0 : 1;
 }
