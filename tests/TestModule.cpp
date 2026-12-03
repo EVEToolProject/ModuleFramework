@@ -1,6 +1,9 @@
 #include <ModuleFramework/Module.hpp>
 #include <ModuleFramework/ModuleManager.hpp>
 
+#include "TestInterfaces.hpp"
+
+#include <cstring>
 #include <new>
 
 MODULE_FRAMEWORK_IDENTITY(0xffff0001, 1, 0);
@@ -8,12 +11,26 @@ MODULE_FRAMEWORK_IDENTITY(0xffff0001, 1, 0);
 namespace
 {
 
-class TestModule final : public ModuleFramework::Module
+class TestModule final : public ModuleFramework::Module, public ::ITestExport, public ::ISecondTestExport
 {
 public:
-    void* findExport(const char*) noexcept override
+    void* findExport(const char* interfaceId) noexcept override
     {
+        if (std::strcmp(interfaceId, ::ITestExport::id) == 0)
+            return static_cast<::ITestExport*>(this);
+        if (std::strcmp(interfaceId, ::ISecondTestExport::id) == 0)
+            return static_cast<::ISecondTestExport*>(this);
         return nullptr;
+    }
+
+    int value() const noexcept override
+    {
+        return 42;
+    }
+
+    int otherValue() const noexcept override
+    {
+        return 17;
     }
 };
 }

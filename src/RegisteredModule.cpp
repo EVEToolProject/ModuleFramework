@@ -2,17 +2,6 @@
 
 #include <algorithm>
 
-namespace ModuleFramework::Detail
-{
-struct ExportEntry
-{
-    std::shared_ptr<ModuleFramework::Detail::RegisteredModule> module;
-    void* object;
-    void (*cleanup)(void*) noexcept;
-    void* context;
-};
-}
-
 ModuleFramework::Detail::RegisteredModule::RegisteredModule(std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native, std::uint32_t id)
     : native(std::move(native)), library(*this->native, id)
 {
@@ -46,13 +35,13 @@ void ModuleFramework::Detail::RegisteredModule::blockOperations() noexcept
     this->changing = true;
 }
 
-bool ModuleFramework::Detail::RegisteredModule::visit(void* object, void* context, void (*visitor)(void*, void*) noexcept) noexcept
+bool ModuleFramework::Detail::RegisteredModule::visit(void* context, void (*visitor)(void*) noexcept) noexcept
 {
     if (this->changing)
         return false;
 
     const ModuleFramework::Detail::RegisteredModule::ActiveCall call(*this);
-    visitor(context, object);
+    visitor(context);
     return true;
 }
 
@@ -62,11 +51,10 @@ void ModuleFramework::Detail::RegisteredModule::destroyInstance() noexcept
         this->destroy(object);
 }
 
-bool ModuleFramework::Detail::visitExport(const std::shared_ptr<ModuleFramework::Detail::ExportEntry>& reference,
-                                          void* context, void (*visitor)(void*, void*) noexcept) noexcept
+bool ModuleFramework::Detail::visitExport(const std::shared_ptr<ModuleFramework::Detail::RegisteredModule>& module,
+                                          void* context, void (*visitor)(void*) noexcept) noexcept
 {
-    const auto entry = reference;
-    return entry && entry->module->visit(entry->object, context, visitor);
+    return module && module->visit(context, visitor);
 }
 
 ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::load(
@@ -128,13 +116,17 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
         return {false, "The module has an active operation."};
 
     this->changing = true;
+    bool cleaned = true;
     for (const auto& reference : this->exports)
     {
         if (const auto entry = reference.lock())
-            entry->cleanup(entry->context);
+        {
+            if (!entry->Cleanup())
+                cleaned = false;
+        }
     }
     std::erase_if(this->exports, [](const auto& reference) { return reference.expired(); });
-    if (!this->exports.empty())
+    if (!cleaned || !this->exports.empty())
     {
         this->changing = false;
         return {false, "Consumers still hold exported objects."};
@@ -158,11 +150,14 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
     return {true, "Unloaded."};
 }
 
-std::shared_ptr<ModuleFramework::Detail::ExportEntry> ModuleFramework::Detail::RegisteredModule::acquireExport(
+std::shared_ptr<ModuleFramework::Detail::IExportCleanup> ModuleFramework::Detail::RegisteredModule::acquireExport(
     ModuleFramework::Version required, const char* interfaceId,
-    void (*cleanup)(void*) noexcept, void* context)
+    void (*cleanup)(void*) noexcept, void* context,
+    std::unique_ptr<ModuleFramework::Detail::IExportCleanup> (*factory)(
+        std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
+        void (*)(void*) noexcept, void*) noexcept)
 {
-    if (!cleanup || this->changing || !this->instance || !this->library.version()
+    if (!factory || !cleanup || this->changing || !this->instance || !this->library.version()
         || !ModuleFramework::isCompatible(*this->library.version(), required))
         return {};
 
@@ -175,7 +170,12 @@ std::shared_ptr<ModuleFramework::Detail::ExportEntry> ModuleFramework::Detail::R
     if (!object)
         return {};
 
-    auto entry = std::make_shared<ModuleFramework::Detail::ExportEntry>(owner, object, cleanup, context);
+    auto typedEntry = factory(owner, object, cleanup, context);
+    if (!typedEntry)
+        return {};
+
+    // The control block must be owned by Core, even if the entry type is instantiated in a consumer module.
+    std::shared_ptr<ModuleFramework::Detail::IExportCleanup> entry(std::move(typedEntry));
     std::erase_if(this->exports, [](const auto& reference) { return reference.expired(); });
     this->exports.push_back(entry);
     return entry;

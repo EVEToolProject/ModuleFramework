@@ -2,6 +2,9 @@
 
 #include <ModuleFramework/Module.hpp>
 #include <ModuleFramework/LibraryStatus.hpp>
+#include <ModuleFramework/ExportEntry.hpp>
+
+#include <new>
 
 #include <initializer_list>
 
@@ -32,20 +35,12 @@ struct Result
     std::string message;
 };
 
-namespace Detail
-{
-struct ExportEntry;
-
-bool visitExport(const std::shared_ptr<ModuleFramework::Detail::ExportEntry>& reference,
-                 void* context, void (*visitor)(void*, void*) noexcept) noexcept;
-}
-
 template<class Interface>
 class Export
 {
 public:
     Export() = default;
-    explicit Export(std::shared_ptr<ModuleFramework::Detail::ExportEntry> entry) noexcept
+    explicit Export(std::shared_ptr<ModuleFramework::Detail::ExportEntry<Interface>> entry) noexcept
         : reference(std::move(entry))
     {
     }
@@ -53,27 +48,37 @@ public:
     Export(const ModuleFramework::Export<Interface>&) = delete;
     ModuleFramework::Export<Interface>& operator=(const ModuleFramework::Export<Interface>&) = delete;
     Export(ModuleFramework::Export<Interface>&&) noexcept = default;
-    ModuleFramework::Export<Interface>& operator=(ModuleFramework::Export<Interface>&&) noexcept = default;
+    ModuleFramework::Export<Interface>& operator=(ModuleFramework::Export<Interface>&& other) noexcept
+    {
+        if (this != &other)
+        {
+            this->reset();
+            this->reference = std::move(other.reference);
+        }
+        return *this;
+    }
+
+    ~Export()
+    {
+        this->reset();
+    }
 
     void reset() noexcept
     {
+        if (this->reference)
+            this->reference->release();
         this->reference.reset();
     }
 
     template<class Visitor>
     bool visit(Visitor&& visitor) const noexcept
     {
-        static_assert(std::is_nothrow_invocable_v<Visitor, Interface&>);
-        auto invoke = [&visitor](void* object) noexcept {
-            std::invoke(std::forward<Visitor>(visitor), *static_cast<Interface*>(object));
-        };
-        return ModuleFramework::Detail::visitExport(this->reference, &invoke, [](void* context, void* object) noexcept {
-            (*static_cast<decltype(invoke)*>(context))(object);
-        });
+        const auto entry = this->reference;
+        return entry && entry->visit(std::forward<Visitor>(visitor));
     }
 
 private:
-    std::shared_ptr<ModuleFramework::Detail::ExportEntry> reference;
+    std::shared_ptr<ModuleFramework::Detail::ExportEntry<Interface>> reference;
 };
 
 class ModuleManager
@@ -100,16 +105,28 @@ public:
     ModuleFramework::Export<Interface> acquire(std::uint32_t id, ModuleFramework::Version required,
                                               void (*cleanup)(void*) noexcept, void* context)
     {
-        return ModuleFramework::Export<Interface>(this->acquireExport(id, required, Interface::id, cleanup, context));
+        auto entry = this->acquireExport(id, required, Interface::id, cleanup, context,
+            [](std::shared_ptr<ModuleFramework::Detail::RegisteredModule> module, void* object,
+               void (*cleanup)(void*) noexcept, void* context) noexcept
+                -> std::unique_ptr<ModuleFramework::Detail::IExportCleanup> {
+                return std::unique_ptr<ModuleFramework::Detail::IExportCleanup>(
+                    new (std::nothrow) ModuleFramework::Detail::ExportEntry<Interface>(
+                        std::move(module), static_cast<Interface*>(object), cleanup, context));
+            });
+        return ModuleFramework::Export<Interface>(
+            std::static_pointer_cast<ModuleFramework::Detail::ExportEntry<Interface>>(std::move(entry)));
     }
 
 private:
     ModuleManager();
     ~ModuleManager();
 
-    std::shared_ptr<ModuleFramework::Detail::ExportEntry> acquireExport(
+    std::shared_ptr<ModuleFramework::Detail::IExportCleanup> acquireExport(
         std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
-        void (*cleanup)(void*) noexcept, void* context);
+        void (*cleanup)(void*) noexcept, void* context,
+        std::unique_ptr<ModuleFramework::Detail::IExportCleanup> (*factory)(
+            std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
+            void (*)(void*) noexcept, void*) noexcept);
 
     struct State;
     std::unique_ptr<ModuleFramework::ModuleManager::State> state;

@@ -1,6 +1,7 @@
 #include <ModuleFramework/ModuleManager.hpp>
 
 #include "DynamicLibrary.hpp"
+#include "TestInterfaces.hpp"
 #include "LinuxNativeLibrary.hpp"
 
 #include <algorithm>
@@ -199,6 +200,53 @@ bool testIdentity(const std::filesystem::path& directory)
     return result && ::check(!filesystemError, "remove test directory");
 }
 
+bool testExports(ModuleFramework::ModuleManager& manager)
+{
+    ModuleFramework::Export<::ITestExport> first;
+    first = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
+        static_cast<ModuleFramework::Export<::ITestExport>*>(context)->reset();
+    }, &first);
+
+    int refused = 0;
+    auto second = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, [](void* context) noexcept {
+        ++*static_cast<int*>(context);
+    }, &refused);
+
+    bool activeBlocked = false;
+    int firstValue = 0;
+    if (!::check(first.visit([&](::ITestExport& object) noexcept {
+            firstValue = object.value();
+            activeBlocked = !manager.unload(::testId).ok;
+        }) && firstValue == 42 && activeBlocked, "typed visit and active-call protection"))
+        return false;
+
+    int secondValue = 0;
+    if (!::check(second.visit([&](::ISecondTestExport& object) noexcept {
+            secondValue = object.otherValue();
+        }) && secondValue == 17, "second typed interface"))
+        return false;
+
+    if (!::check(!manager.unload(::testId).ok && manager.isLoaded(::testId) && refused == 1,
+                 "cleanup refusal blocks unload")
+        || !::check(!first.visit([](::ITestExport&) noexcept {}), "released export cannot be visited")
+        || !::check(second.visit([](::ISecondTestExport&) noexcept {}), "refusing export remains usable"))
+        return false;
+
+    second.reset();
+    if (!::check(manager.unload(::testId).ok, "unload after consumer release")
+        || !::check(manager.load(::testId).ok, "load after export cleanup")
+        || !::check(!first.visit([](::ITestExport&) noexcept {}), "old export remains invalid after reload"))
+        return false;
+
+    auto resetDuringVisit = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+    bool resetBlocked = false;
+    return ::check(resetDuringVisit.visit([&](::ITestExport&) noexcept {
+            resetDuringVisit.reset();
+            resetBlocked = !manager.unload(::testId).ok;
+        }) && resetBlocked, "reset inside active visit still blocks unload")
+        && ::check(!resetDuringVisit.visit([](::ITestExport&) noexcept {}), "reset export invalidated");
+}
+
 bool testManager(const std::filesystem::path& directory)
 {
     auto& manager = ModuleFramework::ModuleManager::instance();
@@ -230,6 +278,9 @@ bool testManager(const std::filesystem::path& directory)
         || !::check(!manager.load(::testId, ModuleFramework::Version{2, 0}).ok, "incompatible version")
         || !::check(manager.load(::testId, ModuleFramework::Version{1, 0}).ok, "load")
         || !::check(manager.modules().size() == 3, "module registered its dependency"))
+        return false;
+
+    if (!::testExports(manager))
         return false;
 
     auto* external = ::dlopen((directory / "libTestModule.so").c_str(), RTLD_NOW | RTLD_LOCAL);
