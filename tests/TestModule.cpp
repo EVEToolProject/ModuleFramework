@@ -32,6 +32,24 @@ public:
     {
         return 17;
     }
+
+    ::ISecondTestExport* child() noexcept override
+    {
+        return this;
+    }
+
+    ::ISecondTestExport& childReference() noexcept override
+    {
+        return *this;
+    }
+
+    const std::vector<::ISecondTestExport*>& children() noexcept override
+    {
+        return this->childObjects;
+    }
+
+private:
+    std::vector<::ISecondTestExport*> childObjects{this, this};
 };
 }
 

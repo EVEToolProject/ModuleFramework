@@ -107,7 +107,7 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
     if (!access)
         return {false, "The module has an active operation."};
     bool cleaned = true;
-    for (const auto& reference : this->exports)
+    for (const auto& reference : this->exportGroups)
     {
         if (const auto entry = reference.lock())
         {
@@ -115,8 +115,8 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
                 cleaned = false;
         }
     }
-    std::erase_if(this->exports, [](const auto& reference) { return reference.expired(); });
-    if (!cleaned || !this->exports.empty())
+    std::erase_if(this->exportGroups, [](const auto& reference) { return reference.expired(); });
+    if (!cleaned || !this->exportGroups.empty())
     {
         return {false, "Consumers still hold exported objects."};
     }
@@ -137,12 +137,11 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
     return {true, "Unloaded."};
 }
 
-std::shared_ptr<ModuleFramework::Detail::IExportCleanup> ModuleFramework::Detail::RegisteredModule::acquireExport(
+std::shared_ptr<ModuleFramework::Detail::IExportEntry> ModuleFramework::Detail::RegisteredModule::acquireExport(
     ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context,
-    std::unique_ptr<ModuleFramework::Detail::IExportCleanup> (*factory)(
-        std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
-        void (*)(void*) noexcept, void*) noexcept)
+    std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
+        std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept)
 {
     const ModuleFramework::Detail::ActiveCall call(this->accessLock);
     if (!call || !factory || !cleanup || !this->instance || !this->library.version()
@@ -157,14 +156,26 @@ std::shared_ptr<ModuleFramework::Detail::IExportCleanup> ModuleFramework::Detail
     if (!object)
         return {};
 
-    auto typedEntry = factory(owner, object, cleanup, context);
-    if (!typedEntry)
-        return {};
-
-    // The control block must be owned by Core, even if the entry type is instantiated in a consumer module.
-    std::shared_ptr<ModuleFramework::Detail::IExportCleanup> entry(std::move(typedEntry));
-    std::erase_if(this->exports, [](const auto& reference) { return reference.expired(); });
-    this->exports.push_back(entry);
-    return entry;
+    const auto group = this->createGroup(cleanup, context);
+    return group ? group->addEntry(factory(group, object)) : nullptr;
 }
 
+std::shared_ptr<ModuleFramework::Detail::ExportGroup> ModuleFramework::Detail::RegisteredModule::createGroup(
+    void (*cleanup)(void*) noexcept, void* context)
+{
+    const auto owner = this->weak_from_this().lock();
+    if (!owner || !cleanup)
+        return {};
+
+    auto group = std::make_shared<ModuleFramework::Detail::ExportGroup>(owner, cleanup, context);
+    std::erase_if(this->exportGroups, [](const auto& reference) { return reference.expired(); });
+    this->exportGroups.push_back(group);
+    return group;
+}
+
+std::shared_ptr<ModuleFramework::Detail::ExportGroup> ModuleFramework::Detail::createExportGroup(
+    const std::shared_ptr<ModuleFramework::Detail::RegisteredModule>& module,
+    void (*cleanup)(void*) noexcept, void* context)
+{
+    return module ? module->createGroup(cleanup, context) : nullptr;
+}

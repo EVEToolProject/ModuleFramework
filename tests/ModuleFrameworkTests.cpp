@@ -292,6 +292,99 @@ bool testExports(ModuleFramework::ModuleManager& manager)
     return ::check(manager.reload(::testId).ok, "release permits reload");
 }
 
+bool testExportGroups(ModuleFramework::ModuleManager& manager)
+{
+    struct Consumer
+    {
+        ModuleFramework::Export<::ITestExport> root;
+        std::vector<ModuleFramework::Export<::ISecondTestExport>> children;
+        int cleanups = 0;
+    } consumer;
+
+    consumer.root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
+        auto& consumer = *static_cast<Consumer*>(context);
+        ++consumer.cleanups;
+        consumer.root.reset();
+        consumer.children.clear();
+    }, &consumer);
+
+    {
+        auto access = consumer.root.acquire();
+        if (!::check(access && access.call<&::ITestExport::value>() == 42, "scalar call"))
+            return false;
+        consumer.children = access.call<&::ITestExport::children>();
+        consumer.children.push_back(access.call<&::ITestExport::child>());
+        consumer.children.push_back(access.call<&::ITestExport::childReference>());
+        if (!::check(consumer.children.size() == 4 && consumer.children[0].acquire()
+                     && consumer.children[3].acquire(), "typed child results"))
+            return false;
+    }
+
+    consumer.root.reset();
+    if (!::check(manager.unload(::testId).ok && consumer.cleanups == 1 && consumer.children.empty(),
+                 "one cleanup for all remaining children")
+        || !::check(manager.load(::testId).ok, "load after grouped cleanup"))
+        return false;
+
+    int unusedCleanups = 0;
+    {
+        auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
+            ++*static_cast<int*>(context);
+        }, &unusedCleanups);
+        auto access = root.acquire();
+        if (!::check(static_cast<bool>(access), "temporary root access"))
+            return false;
+        auto child = access.call<&::ITestExport::child>();
+        root.reset();
+        child.reset();
+    }
+    if (!::check(manager.unload(::testId).ok && unusedCleanups == 0, "expired group needs no cleanup")
+        || !::check(manager.load(::testId).ok, "load after expired group"))
+        return false;
+
+    struct SplitConsumer
+    {
+        ModuleFramework::Export<::ITestExport> root;
+        ModuleFramework::Export<::ISecondTestExport> first;
+        ModuleFramework::Export<::ISecondTestExport> second;
+        int sourceCalls = 0;
+        int destinationCalls = 0;
+    } split;
+
+    split.root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
+        auto& split = *static_cast<SplitConsumer*>(context);
+        ++split.sourceCalls;
+        split.root.reset();
+        split.first.reset();
+        split.second.reset();
+    }, &split);
+
+    {
+        auto access = split.root.acquire();
+        if (!::check(static_cast<bool>(access), "split root access"))
+            return false;
+        split.first = access.call<&::ITestExport::child>();
+        split.second = access.call<&::ITestExport::child>();
+    }
+
+    auto extracted = split.first.extract([](void* context) noexcept {
+        auto& split = *static_cast<SplitConsumer*>(context);
+        ++split.destinationCalls;
+        split.first.reset();
+        split.second.reset();
+    }, &split);
+    if (!::check(!split.first.acquire() && extracted.acquire(), "extract moves one handle to independent group"))
+        return false;
+    split.first = std::move(extracted);
+    if (!::check(split.second.changeGroup(split.first), "move another handle into independent group")
+        || !::check(split.root.mergeGroup(split.first), "merge source group into destination")
+        || !::check(manager.unload(::testId).ok && split.sourceCalls == 1 && split.destinationCalls == 0,
+                    "merged group invokes only destination callback"))
+        return false;
+
+    return ::check(manager.load(::testId).ok, "load after group transfer");
+}
+
 bool testManager(const std::filesystem::path& directory)
 {
     auto& manager = ModuleFramework::ModuleManager::instance();
@@ -325,7 +418,7 @@ bool testManager(const std::filesystem::path& directory)
         || !::check(manager.modules().size() == 3, "module registered its dependency"))
         return false;
 
-    if (!::testExports(manager))
+    if (!::testExports(manager) || !::testExportGroups(manager))
         return false;
 
     auto* external = ::dlopen((directory / "libTestModule.so").c_str(), RTLD_NOW | RTLD_LOCAL);

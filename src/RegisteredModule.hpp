@@ -17,13 +17,14 @@ public:
     ModuleFramework::Result load(const std::vector<std::filesystem::path>& directories,
                                  std::optional<ModuleFramework::Version> required);
     ModuleFramework::Result unload();
-    std::shared_ptr<ModuleFramework::Detail::IExportCleanup> acquireExport(
+    std::shared_ptr<ModuleFramework::Detail::IExportEntry> acquireExport(
         ModuleFramework::Version required, const char* interfaceId,
         void (*cleanup)(void*) noexcept, void* context,
-        std::unique_ptr<ModuleFramework::Detail::IExportCleanup> (*factory)(
-            std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
-            void (*)(void*) noexcept, void*) noexcept);
+        std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
+            std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept);
     ModuleFramework::Detail::ActiveCall acquireAccess() noexcept;
+    std::shared_ptr<ModuleFramework::Detail::ExportGroup> createGroup(
+        void (*cleanup)(void*) noexcept, void* context);
 
 private:
     void destroyInstance() noexcept;
@@ -31,7 +32,7 @@ private:
     ModuleFramework::Detail::DynamicLibrary library;
     decltype(&::module_framework_destroy_v1) destroy = nullptr;
     ModuleFramework::Module* instance = nullptr;
-    std::vector<std::weak_ptr<ModuleFramework::Detail::IExportCleanup>> exports;
+    std::vector<std::weak_ptr<ModuleFramework::Detail::IExportCleanup>> exportGroups;
     ModuleFramework::Detail::ModuleAccessLock accessLock;
 };
 

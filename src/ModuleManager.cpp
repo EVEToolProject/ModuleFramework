@@ -142,12 +142,11 @@ ModuleFramework::Result ModuleFramework::ModuleManager::reload(
     return result.ok ? this->load(id, required) : result;
 }
 
-std::shared_ptr<ModuleFramework::Detail::IExportCleanup> ModuleFramework::ModuleManager::acquireExport(
+std::shared_ptr<ModuleFramework::Detail::IExportEntry> ModuleFramework::ModuleManager::acquireExport(
     std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context,
-    std::unique_ptr<ModuleFramework::Detail::IExportCleanup> (*factory)(
-        std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, void*,
-        void (*)(void*) noexcept, void*) noexcept)
+    std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
+        std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept)
 {
     const auto found = this->state->modules.find(id);
     if (this->state->destroying || found == this->state->modules.end())
