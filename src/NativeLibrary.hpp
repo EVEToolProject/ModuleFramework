@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
 class NativeLibrary
 {

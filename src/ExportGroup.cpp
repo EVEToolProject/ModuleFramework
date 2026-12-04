@@ -3,38 +3,38 @@
 #include <algorithm>
 #include <utility>
 
-ModuleFramework::Detail::IExportEntry::IExportEntry(
-    std::shared_ptr<ModuleFramework::Detail::ExportGroup> group) noexcept
+ModuleFramework::IExportEntry::IExportEntry(
+    std::shared_ptr<ModuleFramework::ExportGroup> group) noexcept
     : group(std::move(group))
 {
 }
 
-ModuleFramework::Detail::IExportEntry::~IExportEntry() = default;
+ModuleFramework::IExportEntry::~IExportEntry() = default;
 
-std::shared_ptr<ModuleFramework::Detail::ExportGroup> ModuleFramework::Detail::IExportEntry::getGroup() const noexcept
+std::shared_ptr<ModuleFramework::ExportGroup> ModuleFramework::IExportEntry::getGroup() const noexcept
 {
     return this->group;
 }
 
-void ModuleFramework::Detail::IExportEntry::setGroup(
-    std::shared_ptr<ModuleFramework::Detail::ExportGroup> group) noexcept
+void ModuleFramework::IExportEntry::setGroup(
+    std::shared_ptr<ModuleFramework::ExportGroup> group) noexcept
 {
     this->group = std::move(group);
 }
 
-ModuleFramework::Detail::ExportGroup::ExportGroup(
-    std::shared_ptr<ModuleFramework::Detail::RegisteredModule> module,
+ModuleFramework::ExportGroup::ExportGroup(
+    std::shared_ptr<ModuleFramework::RegisteredModule> module,
     void (*cleanup)(void*) noexcept, void* context) noexcept
     : module(std::move(module)), cleanup(cleanup), context(context)
 {
 }
 
-std::shared_ptr<ModuleFramework::Detail::RegisteredModule> ModuleFramework::Detail::ExportGroup::getModule() const noexcept
+std::shared_ptr<ModuleFramework::RegisteredModule> ModuleFramework::ExportGroup::getModule() const noexcept
 {
     return this->module;
 }
 
-void ModuleFramework::Detail::ExportGroup::prune() noexcept
+void ModuleFramework::ExportGroup::prune() noexcept
 {
     std::erase_if(this->exports, [this](const auto& reference) {
         const auto entry = reference.lock();
@@ -42,7 +42,7 @@ void ModuleFramework::Detail::ExportGroup::prune() noexcept
     });
 }
 
-bool ModuleFramework::Detail::ExportGroup::Cleanup() noexcept
+bool ModuleFramework::ExportGroup::Cleanup() noexcept
 {
     this->prune();
     if (!this->exports.empty())
@@ -51,21 +51,21 @@ bool ModuleFramework::Detail::ExportGroup::Cleanup() noexcept
     return this->exports.empty();
 }
 
-std::shared_ptr<ModuleFramework::Detail::IExportEntry> ModuleFramework::Detail::ExportGroup::addEntry(
-    std::unique_ptr<ModuleFramework::Detail::IExportEntry> entry)
+std::shared_ptr<ModuleFramework::IExportEntry> ModuleFramework::ExportGroup::addEntry(
+    std::unique_ptr<ModuleFramework::IExportEntry> entry)
 {
     if (!entry || entry->getGroup().get() != this)
         return {};
 
     this->prune();
     // Keep the shared/weak control block implementation in the non-unloadable Core.
-    std::shared_ptr<ModuleFramework::Detail::IExportEntry> reference(std::move(entry));
+    std::shared_ptr<ModuleFramework::IExportEntry> reference(std::move(entry));
     this->exports.push_back(reference);
     return reference;
 }
 
-bool ModuleFramework::Detail::ExportGroup::adopt(
-    const std::shared_ptr<ModuleFramework::Detail::IExportEntry>& entry)
+bool ModuleFramework::ExportGroup::adopt(
+    const std::shared_ptr<ModuleFramework::IExportEntry>& entry)
 {
     const auto destination = this->weak_from_this().lock();
     if (!destination || !entry)
@@ -84,7 +84,7 @@ bool ModuleFramework::Detail::ExportGroup::adopt(
     return true;
 }
 
-bool ModuleFramework::Detail::ExportGroup::mergeFrom(ModuleFramework::Detail::ExportGroup& source)
+bool ModuleFramework::ExportGroup::mergeFrom(ModuleFramework::ExportGroup& source)
 {
     const auto destination = this->weak_from_this().lock();
     if (!destination || source.module != this->module)

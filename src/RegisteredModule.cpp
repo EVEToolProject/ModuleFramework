@@ -2,61 +2,61 @@
 
 #include <algorithm>
 
-ModuleFramework::Detail::RegisteredModule::RegisteredModule(std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native, std::uint32_t id)
+ModuleFramework::RegisteredModule::RegisteredModule(std::shared_ptr<ModuleFramework::NativeLibrary> native, std::uint32_t id)
     : native(std::move(native)), library(*this->native, id)
 {
 }
 
-ModuleFramework::Detail::RegisteredModule::~RegisteredModule()
+ModuleFramework::RegisteredModule::~RegisteredModule()
 {
     this->destroyInstance();
 }
 
-void ModuleFramework::Detail::RegisteredModule::discover(const std::vector<std::filesystem::path>& directories)
+void ModuleFramework::RegisteredModule::discover(const std::vector<std::filesystem::path>& directories)
 {
-    const ModuleFramework::Detail::ExclusiveAccess access(this->accessLock);
+    const ModuleFramework::ExclusiveAccess access(this->accessLock);
     if (access)
         this->library.discover(directories);
 }
 
-ModuleFramework::ModuleInfo ModuleFramework::Detail::RegisteredModule::info(std::uint32_t id) const
+ModuleFramework::ModuleInfo ModuleFramework::RegisteredModule::info(std::uint32_t id) const
 {
     std::string error;
     const auto status = this->library.status(error);
     return {id, this->library.version(), this->library.path(), status, std::move(error)};
 }
 
-bool ModuleFramework::Detail::RegisteredModule::isLoaded() const noexcept
+bool ModuleFramework::RegisteredModule::isLoaded() const noexcept
 {
     return this->instance != nullptr;
 }
 
-void ModuleFramework::Detail::RegisteredModule::blockOperations() noexcept
+void ModuleFramework::RegisteredModule::blockOperations() noexcept
 {
     this->accessLock.block();
 }
 
-ModuleFramework::Detail::ActiveCall ModuleFramework::Detail::RegisteredModule::acquireAccess() noexcept
+ModuleFramework::ActiveCall ModuleFramework::RegisteredModule::acquireAccess() noexcept
 {
-    return ModuleFramework::Detail::ActiveCall(this->accessLock);
+    return ModuleFramework::ActiveCall(this->accessLock);
 }
 
-void ModuleFramework::Detail::RegisteredModule::destroyInstance() noexcept
+void ModuleFramework::RegisteredModule::destroyInstance() noexcept
 {
     if (auto* object = std::exchange(this->instance, nullptr))
         this->destroy(object);
 }
 
-ModuleFramework::Detail::ActiveCall ModuleFramework::Detail::acquireModuleAccess(
-    const std::shared_ptr<ModuleFramework::Detail::RegisteredModule>& module) noexcept
+ModuleFramework::ActiveCall ModuleFramework::acquireModuleAccess(
+    const std::shared_ptr<ModuleFramework::RegisteredModule>& module) noexcept
 {
-    return module ? module->acquireAccess() : ModuleFramework::Detail::ActiveCall{};
+    return module ? module->acquireAccess() : ModuleFramework::ActiveCall{};
 }
 
-ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::load(
+ModuleFramework::Result ModuleFramework::RegisteredModule::load(
     const std::vector<std::filesystem::path>& directories, std::optional<ModuleFramework::Version> required)
 {
-    const ModuleFramework::Detail::ExclusiveAccess access(this->accessLock);
+    const ModuleFramework::ExclusiveAccess access(this->accessLock);
     if (!access || this->instance)
         return {false, "The module is already loaded or busy."};
     if (!this->library.discover(directories))
@@ -101,9 +101,9 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::load(
     return {true, "Loaded."};
 }
 
-ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
+ModuleFramework::Result ModuleFramework::RegisteredModule::unload()
 {
-    const ModuleFramework::Detail::ExclusiveAccess access(this->accessLock);
+    const ModuleFramework::ExclusiveAccess access(this->accessLock);
     if (!access)
         return {false, "The module has an active operation."};
     bool cleaned = true;
@@ -137,13 +137,13 @@ ModuleFramework::Result ModuleFramework::Detail::RegisteredModule::unload()
     return {true, "Unloaded."};
 }
 
-std::shared_ptr<ModuleFramework::Detail::IExportEntry> ModuleFramework::Detail::RegisteredModule::acquireExport(
+std::shared_ptr<ModuleFramework::IExportEntry> ModuleFramework::RegisteredModule::acquireExport(
     ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context,
-    std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
-        std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept)
+    std::unique_ptr<ModuleFramework::IExportEntry> (*factory)(
+        std::shared_ptr<ModuleFramework::ExportGroup>, void*) noexcept)
 {
-    const ModuleFramework::Detail::ActiveCall call(this->accessLock);
+    const ModuleFramework::ActiveCall call(this->accessLock);
     if (!call || !factory || !cleanup || !this->instance || !this->library.version()
         || !ModuleFramework::isCompatible(*this->library.version(), required))
         return {};
@@ -160,21 +160,21 @@ std::shared_ptr<ModuleFramework::Detail::IExportEntry> ModuleFramework::Detail::
     return group ? group->addEntry(factory(group, object)) : nullptr;
 }
 
-std::shared_ptr<ModuleFramework::Detail::ExportGroup> ModuleFramework::Detail::RegisteredModule::createGroup(
+std::shared_ptr<ModuleFramework::ExportGroup> ModuleFramework::RegisteredModule::createGroup(
     void (*cleanup)(void*) noexcept, void* context)
 {
     const auto owner = this->weak_from_this().lock();
     if (!owner || !cleanup)
         return {};
 
-    auto group = std::make_shared<ModuleFramework::Detail::ExportGroup>(owner, cleanup, context);
+    auto group = std::make_shared<ModuleFramework::ExportGroup>(owner, cleanup, context);
     std::erase_if(this->exportGroups, [](const auto& reference) { return reference.expired(); });
     this->exportGroups.push_back(group);
     return group;
 }
 
-std::shared_ptr<ModuleFramework::Detail::ExportGroup> ModuleFramework::Detail::createExportGroup(
-    const std::shared_ptr<ModuleFramework::Detail::RegisteredModule>& module,
+std::shared_ptr<ModuleFramework::ExportGroup> ModuleFramework::createExportGroup(
+    const std::shared_ptr<ModuleFramework::RegisteredModule>& module,
     void (*cleanup)(void*) noexcept, void* context)
 {
     return module ? module->createGroup(cleanup, context) : nullptr;

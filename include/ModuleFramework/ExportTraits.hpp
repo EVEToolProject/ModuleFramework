@@ -21,10 +21,7 @@ struct IsExportValue : std::bool_constant<
     std::is_arithmetic_v<Value> || std::is_enum_v<Value> || std::is_same_v<Value, std::string>>
 {
 };
-}
 
-namespace ModuleFramework::Detail
-{
 template<class T>
 struct IsExportPointerVector : std::false_type
 {

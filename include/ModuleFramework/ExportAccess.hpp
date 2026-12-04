@@ -10,23 +10,23 @@
 namespace ModuleFramework
 {
 template<class Interface>
-class ExportAccess
+class ModuleFramework::ExportEntry<Interface>::Access
 {
 public:
-    ExportAccess() noexcept = default;
+    Access() noexcept = default;
 
-    ExportAccess(std::shared_ptr<ModuleFramework::Detail::ExportEntry<Interface>> entry,
-                 ModuleFramework::Detail::ActiveCall call) noexcept
+    Access(std::shared_ptr<ModuleFramework::ExportEntry<Interface>> entry,
+                 ModuleFramework::ActiveCall call) noexcept
         : entry(std::move(entry)), guard(std::move(call))
     {
     }
 
-    ExportAccess(const ModuleFramework::ExportAccess<Interface>&) = delete;
-    ModuleFramework::ExportAccess<Interface>& operator=(const ModuleFramework::ExportAccess<Interface>&) = delete;
+    Access(const ModuleFramework::ExportEntry<Interface>::Access&) = delete;
+    typename ModuleFramework::ExportEntry<Interface>::Access& operator=(const ModuleFramework::ExportEntry<Interface>::Access&) = delete;
 
-    ExportAccess(ModuleFramework::ExportAccess<Interface>&& other) noexcept = default;
+    Access(ModuleFramework::ExportEntry<Interface>::Access&& other) noexcept = default;
 
-    ModuleFramework::ExportAccess<Interface>& operator=(ModuleFramework::ExportAccess<Interface>&& other) noexcept
+    typename ModuleFramework::ExportEntry<Interface>::Access& operator=(ModuleFramework::ExportEntry<Interface>::Access&& other) noexcept
     {
         if (this != &other)
         {
@@ -47,11 +47,11 @@ public:
         static_assert(std::is_member_function_pointer_v<decltype(Method)>);
         static_assert(std::is_nothrow_invocable_v<decltype(Method), Interface*, Args...>);
         if constexpr (std::is_void_v<std::invoke_result_t<decltype(Method), Interface*, Args...>>)
-            std::invoke(Method, this->entry->getObject(), std::forward<Args>(args)...);
+            std::invoke(Method, this->entry->object, std::forward<Args>(args)...);
         else
         {
-            decltype(auto) result = std::invoke(Method, this->entry->getObject(), std::forward<Args>(args)...);
-            return ModuleFramework::Detail::wrapExportResult(this->entry->getGroup(),
+            decltype(auto) result = std::invoke(Method, this->entry->object, std::forward<Args>(args)...);
+            return ModuleFramework::wrapExportResult(this->entry->getGroup(),
                 std::forward<decltype(result)>(result));
         }
     }
@@ -60,31 +60,31 @@ public:
     // are not registered automatically; use call() for module-owned interface results.
     Interface* operator->() const noexcept
     {
-        return this->entry->getObject();
+        return this->entry->object;
     }
 
     Interface& operator*() const noexcept
     {
-        return *this->entry->getObject();
+        return *this->entry->object;
     }
 
 private:
     // The entry owns the group and module until after the shared guard is released.
-    std::shared_ptr<ModuleFramework::Detail::ExportEntry<Interface>> entry;
-    ModuleFramework::Detail::ActiveCall guard;
+    std::shared_ptr<ModuleFramework::ExportEntry<Interface>> entry;
+    ModuleFramework::ActiveCall guard;
 };
 
 template<class Interface>
-ModuleFramework::ExportAccess<Interface> ModuleFramework::Export<Interface>::acquire() const noexcept
+typename ModuleFramework::ExportEntry<Interface>::Access ModuleFramework::Export<Interface>::acquire() const noexcept
 {
     if (!this->reference)
         return {};
 
-    auto entry = std::static_pointer_cast<ModuleFramework::Detail::ExportEntry<Interface>>(this->reference);
-    auto guard = ModuleFramework::Detail::acquireModuleAccess(entry->getGroup()->getModule());
+    auto entry = std::static_pointer_cast<ModuleFramework::ExportEntry<Interface>>(this->reference);
+    auto guard = ModuleFramework::acquireModuleAccess(entry->getGroup()->getModule());
     if (!guard)
         return {};
 
-    return ModuleFramework::ExportAccess<Interface>(std::move(entry), std::move(guard));
+    return typename ModuleFramework::ExportEntry<Interface>::Access(std::move(entry), std::move(guard));
 }
 }

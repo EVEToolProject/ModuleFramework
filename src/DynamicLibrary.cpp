@@ -19,19 +19,19 @@ std::optional<ModuleFramework::Metadata> parseMetadata(std::span<const std::byte
 }
 }
 
-ModuleFramework::Detail::DynamicLibrary::DynamicLibrary(
-    ModuleFramework::Detail::NativeLibrary& native, std::uint32_t id)
+ModuleFramework::DynamicLibrary::DynamicLibrary(
+    ModuleFramework::NativeLibrary& native, std::uint32_t id)
     : native(native), id(id)
 {
 }
 
-ModuleFramework::Detail::DynamicLibrary::~DynamicLibrary()
+ModuleFramework::DynamicLibrary::~DynamicLibrary()
 {
     if (this->handle)
         this->native.close(this->handle, this->lastError);
 }
 
-bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::filesystem::path>& directories)
+bool ModuleFramework::DynamicLibrary::discover(const std::vector<std::filesystem::path>& directories)
 {
     if (this->handle)
     {
@@ -81,7 +81,7 @@ bool ModuleFramework::Detail::DynamicLibrary::discover(const std::vector<std::fi
     return false;
 }
 
-bool ModuleFramework::Detail::DynamicLibrary::Load(std::string* error)
+bool ModuleFramework::DynamicLibrary::Load(std::string* error)
 {
     bool success = false;
     const auto* address = this->native.findLoadedLibrary(this->id, this->lastError);
@@ -95,7 +95,7 @@ bool ModuleFramework::Detail::DynamicLibrary::Load(std::string* error)
     return success;
 }
 
-bool ModuleFramework::Detail::DynamicLibrary::open()
+bool ModuleFramework::DynamicLibrary::open()
 {
     if (this->handle)
     {
@@ -116,7 +116,7 @@ bool ModuleFramework::Detail::DynamicLibrary::open()
     return true;
 }
 
-bool ModuleFramework::Detail::DynamicLibrary::close()
+bool ModuleFramework::DynamicLibrary::close()
 {
     if (this->handle)
     {
@@ -129,7 +129,7 @@ bool ModuleFramework::Detail::DynamicLibrary::close()
     return true;
 }
 
-void* ModuleFramework::Detail::DynamicLibrary::symbol(const char* name)
+void* ModuleFramework::DynamicLibrary::symbol(const char* name)
 {
     if (!this->handle)
     {
@@ -144,7 +144,7 @@ void* ModuleFramework::Detail::DynamicLibrary::symbol(const char* name)
     return this->native.symbol(this->handle, name, this->lastError);
 }
 
-ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status(std::string& error) const
+ModuleFramework::LibraryStatus ModuleFramework::DynamicLibrary::status(std::string& error) const
 {
     error.clear();
     const auto status = this->discoveredPath.empty()
@@ -158,17 +158,17 @@ ModuleFramework::LibraryStatus ModuleFramework::Detail::DynamicLibrary::status(s
     return status;
 }
 
-const std::filesystem::path& ModuleFramework::Detail::DynamicLibrary::path() const noexcept
+const std::filesystem::path& ModuleFramework::DynamicLibrary::path() const noexcept
 {
     return this->discoveredPath;
 }
 
-const std::string& ModuleFramework::Detail::DynamicLibrary::error() const noexcept
+const std::string& ModuleFramework::DynamicLibrary::error() const noexcept
 {
     return this->lastError;
 }
 
-const std::optional<ModuleFramework::Version>& ModuleFramework::Detail::DynamicLibrary::version() const noexcept
+const std::optional<ModuleFramework::Version>& ModuleFramework::DynamicLibrary::version() const noexcept
 {
     return this->discoveredVersion;
 }

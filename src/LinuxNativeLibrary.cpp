@@ -150,7 +150,7 @@ bool readBytes(std::ifstream& file, std::uint64_t size, std::uint64_t offset, ch
 
 }
 
-void* ModuleFramework::Detail::LinuxNativeLibrary::open(const std::filesystem::path& path, std::string& error)
+void* ModuleFramework::LinuxNativeLibrary::open(const std::filesystem::path& path, std::string& error)
 {
     ::dlerror();
     auto* handle = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -161,7 +161,7 @@ void* ModuleFramework::Detail::LinuxNativeLibrary::open(const std::filesystem::p
     return handle;
 }
 
-bool ModuleFramework::Detail::LinuxNativeLibrary::close(void* handle, std::string& error)
+bool ModuleFramework::LinuxNativeLibrary::close(void* handle, std::string& error)
 {
     ::dlerror();
     if (::dlclose(handle) != 0)
@@ -173,7 +173,7 @@ bool ModuleFramework::Detail::LinuxNativeLibrary::close(void* handle, std::strin
     return true;
 }
 
-void* ModuleFramework::Detail::LinuxNativeLibrary::symbol(void* handle, const char* name, std::string& error)
+void* ModuleFramework::LinuxNativeLibrary::symbol(void* handle, const char* name, std::string& error)
 {
     ::dlerror();
     auto* result = ::dlsym(handle, name);
@@ -186,7 +186,7 @@ void* ModuleFramework::Detail::LinuxNativeLibrary::symbol(void* handle, const ch
     return result;
 }
 
-void* ModuleFramework::Detail::LinuxNativeLibrary::findLoadedLibrary(
+void* ModuleFramework::LinuxNativeLibrary::findLoadedLibrary(
     std::uint32_t id, std::string& error) const
 {
     ::LoadedSearch search{id};
@@ -200,7 +200,7 @@ void* ModuleFramework::Detail::LinuxNativeLibrary::findLoadedLibrary(
     return search.address;
 }
 
-std::optional<std::vector<std::byte>> ModuleFramework::Detail::LinuxNativeLibrary::readMetadata(
+std::optional<std::vector<std::byte>> ModuleFramework::LinuxNativeLibrary::readMetadata(
     const std::filesystem::path& path, std::string& error) const
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);

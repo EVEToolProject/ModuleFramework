@@ -31,7 +31,7 @@ std::vector<std::byte> testPayload()
     return payload;
 }
 
-class MockNativeLibrary final : public ModuleFramework::Detail::NativeLibrary
+class MockNativeLibrary final : public ModuleFramework::NativeLibrary
 {
 public:
     void* open(const std::filesystem::path&, std::string& error) override
@@ -99,7 +99,7 @@ private:
 bool testMock(const std::filesystem::path& directory)
 {
     ::MockNativeLibrary native;
-    ModuleFramework::Detail::DynamicLibrary library(native, ::testId);
+    ModuleFramework::DynamicLibrary library(native, ::testId);
     const auto found = ModuleFramework::LibraryStatus::Found;
     const auto unmapped = found | ModuleFramework::LibraryStatus::NotMapped;
     const auto opened = found | ModuleFramework::LibraryStatus::Opened;
@@ -155,7 +155,7 @@ bool testMock(const std::filesystem::path& directory)
 
 bool testIdentity(const std::filesystem::path& directory)
 {
-    ModuleFramework::Detail::LinuxNativeLibrary native;
+    ModuleFramework::LinuxNativeLibrary native;
     std::string error;
     if (!::check(!native.findLoadedLibrary(::testId, error) && error.empty(), "initially unmapped"))
         return false;
@@ -174,7 +174,7 @@ bool testIdentity(const std::filesystem::path& directory)
     std::ofstream(temporary / "aaa-unrelated.txt") << "not an ELF file";
     const bool copied = std::filesystem::copy_file(target, renamed, filesystemError);
     auto* external = copied ? ::dlopen(renamed.c_str(), RTLD_NOW | RTLD_LOCAL) : nullptr;
-    ModuleFramework::Detail::DynamicLibrary library(native, ::testId);
+    ModuleFramework::DynamicLibrary library(native, ::testId);
     const bool blocked = ::check(external != nullptr, "load renamed copy")
         && ::check(library.status(error) == ModuleFramework::LibraryStatus::None && error.empty(), "mapped before discovery")
         && ::check(library.discover({temporary}) && library.path().filename() == "renamed.bin", "discover renamed library while mapped")
@@ -194,7 +194,7 @@ bool testIdentity(const std::filesystem::path& directory)
     std::filesystem::remove(temporary / "libTestModule.so", filesystemError);
     std::filesystem::create_symlink(std::filesystem::canonical(target, filesystemError),
                                     temporary / "libWrongId.so", filesystemError);
-    ModuleFramework::Detail::DynamicLibrary wrong(native, ::missingId);
+    ModuleFramework::DynamicLibrary wrong(native, ::missingId);
     result = ::check(!wrong.discover({temporary}) && !wrong.error().empty(), "reject wrong identity") && result;
     std::filesystem::remove_all(temporary, filesystemError);
     return result && ::check(!filesystemError, "remove test directory");
@@ -202,11 +202,11 @@ bool testIdentity(const std::filesystem::path& directory)
 
 bool testAccessLock()
 {
-    ModuleFramework::Detail::ModuleAccessLock lock;
+    ModuleFramework::ModuleAccessLock lock;
     {
-        ModuleFramework::Detail::ActiveCall first(lock);
-        ModuleFramework::Detail::ActiveCall second(lock);
-        ModuleFramework::Detail::ExclusiveAccess exclusive(lock);
+        ModuleFramework::ActiveCall first(lock);
+        ModuleFramework::ActiveCall second(lock);
+        ModuleFramework::ExclusiveAccess exclusive(lock);
         if (!::check(first && second && !exclusive, "shared access excludes exclusive access"))
             return false;
         auto moved = std::move(first);
@@ -214,20 +214,20 @@ bool testAccessLock()
             return false;
     }
     {
-        ModuleFramework::Detail::ExclusiveAccess exclusive(lock);
-        ModuleFramework::Detail::ActiveCall shared(lock);
+        ModuleFramework::ExclusiveAccess exclusive(lock);
+        ModuleFramework::ActiveCall shared(lock);
         if (!::check(exclusive && !shared, "exclusive access excludes shared access"))
             return false;
     }
     {
-        ModuleFramework::Detail::ActiveCall shared(lock);
+        ModuleFramework::ActiveCall shared(lock);
         lock.block();
-        ModuleFramework::Detail::ActiveCall denied(lock);
+        ModuleFramework::ActiveCall denied(lock);
         if (!::check(shared && !denied, "shutdown blocks new calls but preserves existing access"))
             return false;
     }
-    ModuleFramework::Detail::ExclusiveAccess exclusive(lock);
-    ModuleFramework::Detail::ActiveCall shared(lock);
+    ModuleFramework::ExclusiveAccess exclusive(lock);
+    ModuleFramework::ActiveCall shared(lock);
     return ::check(!exclusive && !shared, "shutdown remains blocked after releasing active calls");
 }
 

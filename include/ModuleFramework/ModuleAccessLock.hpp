@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <utility>
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
 class ModuleAccessLock
 {
@@ -12,10 +12,10 @@ public:
     bool tryAcquireShared() noexcept
     {
         auto current = this->state.load();
-        while (!(current & (ModuleFramework::Detail::ModuleAccessLock::exclusiveBit
-                            | ModuleFramework::Detail::ModuleAccessLock::blockedBit)))
+        while (!(current & (ModuleFramework::ModuleAccessLock::exclusiveBit
+                            | ModuleFramework::ModuleAccessLock::blockedBit)))
         {
-            if (current == ModuleFramework::Detail::ModuleAccessLock::readerMask)
+            if (current == ModuleFramework::ModuleAccessLock::readerMask)
                 return false;
             if (this->state.compare_exchange_weak(current, current + 1))
                 return true;
@@ -26,7 +26,7 @@ public:
     bool tryAcquireExclusive() noexcept
     {
         std::uint32_t expected = 0;
-        return this->state.compare_exchange_strong(expected, ModuleFramework::Detail::ModuleAccessLock::exclusiveBit);
+        return this->state.compare_exchange_strong(expected, ModuleFramework::ModuleAccessLock::exclusiveBit);
     }
 
     void releaseShared() noexcept
@@ -36,18 +36,18 @@ public:
 
     void releaseExclusive() noexcept
     {
-        this->state.fetch_and(~ModuleFramework::Detail::ModuleAccessLock::exclusiveBit);
+        this->state.fetch_and(~ModuleFramework::ModuleAccessLock::exclusiveBit);
     }
 
     void block() noexcept
     {
-        this->state.fetch_or(ModuleFramework::Detail::ModuleAccessLock::blockedBit);
+        this->state.fetch_or(ModuleFramework::ModuleAccessLock::blockedBit);
     }
 
 private:
     static constexpr std::uint32_t exclusiveBit = 1u << 30;
     static constexpr std::uint32_t blockedBit = 1u << 31;
-    static constexpr std::uint32_t readerMask = ModuleFramework::Detail::ModuleAccessLock::exclusiveBit - 1;
+    static constexpr std::uint32_t readerMask = ModuleFramework::ModuleAccessLock::exclusiveBit - 1;
     std::atomic<std::uint32_t> state{0};
 };
 
@@ -56,7 +56,7 @@ class ActiveCall
 public:
     ActiveCall() noexcept = default;
 
-    explicit ActiveCall(ModuleFramework::Detail::ModuleAccessLock& lock) noexcept
+    explicit ActiveCall(ModuleFramework::ModuleAccessLock& lock) noexcept
         : lock(lock.tryAcquireShared() ? &lock : nullptr)
     {
     }
@@ -66,15 +66,15 @@ public:
         this->release();
     }
 
-    ActiveCall(const ModuleFramework::Detail::ActiveCall&) = delete;
-    ModuleFramework::Detail::ActiveCall& operator=(const ModuleFramework::Detail::ActiveCall&) = delete;
+    ActiveCall(const ModuleFramework::ActiveCall&) = delete;
+    ModuleFramework::ActiveCall& operator=(const ModuleFramework::ActiveCall&) = delete;
 
-    ActiveCall(ModuleFramework::Detail::ActiveCall&& other) noexcept
+    ActiveCall(ModuleFramework::ActiveCall&& other) noexcept
         : lock(std::exchange(other.lock, nullptr))
     {
     }
 
-    ModuleFramework::Detail::ActiveCall& operator=(ModuleFramework::Detail::ActiveCall&& other) noexcept
+    ModuleFramework::ActiveCall& operator=(ModuleFramework::ActiveCall&& other) noexcept
     {
         if (this != &other)
         {
@@ -96,13 +96,13 @@ private:
             lock->releaseShared();
     }
 
-    ModuleFramework::Detail::ModuleAccessLock* lock = nullptr;
+    ModuleFramework::ModuleAccessLock* lock = nullptr;
 };
 
 class ExclusiveAccess
 {
 public:
-    explicit ExclusiveAccess(ModuleFramework::Detail::ModuleAccessLock& lock) noexcept
+    explicit ExclusiveAccess(ModuleFramework::ModuleAccessLock& lock) noexcept
         : lock(lock.tryAcquireExclusive() ? &lock : nullptr)
     {
     }
@@ -113,8 +113,8 @@ public:
             this->lock->releaseExclusive();
     }
 
-    ExclusiveAccess(const ModuleFramework::Detail::ExclusiveAccess&) = delete;
-    ModuleFramework::Detail::ExclusiveAccess& operator=(const ModuleFramework::Detail::ExclusiveAccess&) = delete;
+    ExclusiveAccess(const ModuleFramework::ExclusiveAccess&) = delete;
+    ModuleFramework::ExclusiveAccess& operator=(const ModuleFramework::ExclusiveAccess&) = delete;
 
     explicit operator bool() const noexcept
     {
@@ -122,6 +122,6 @@ public:
     }
 
 private:
-    ModuleFramework::Detail::ModuleAccessLock* lock;
+    ModuleFramework::ModuleAccessLock* lock;
 };
 }

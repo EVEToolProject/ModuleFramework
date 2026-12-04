@@ -8,16 +8,16 @@
 
 #include <vector>
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
 class DynamicLibrary
 {
 public:
-    DynamicLibrary(ModuleFramework::Detail::NativeLibrary& native, std::uint32_t id);
+    DynamicLibrary(ModuleFramework::NativeLibrary& native, std::uint32_t id);
     ~DynamicLibrary();
 
-    DynamicLibrary(const ModuleFramework::Detail::DynamicLibrary&) = delete;
-    ModuleFramework::Detail::DynamicLibrary& operator=(const ModuleFramework::Detail::DynamicLibrary&) = delete;
+    DynamicLibrary(const ModuleFramework::DynamicLibrary&) = delete;
+    ModuleFramework::DynamicLibrary& operator=(const ModuleFramework::DynamicLibrary&) = delete;
 
     bool discover(const std::vector<std::filesystem::path>& directories);
     bool Load(std::string* error = nullptr);
@@ -38,7 +38,7 @@ private:
     bool open();
     void* symbol(const char* name);
 
-    ModuleFramework::Detail::NativeLibrary& native;
+    ModuleFramework::NativeLibrary& native;
     std::uint32_t id;
     std::filesystem::path discoveredPath;
     std::optional<ModuleFramework::Version> discoveredVersion;

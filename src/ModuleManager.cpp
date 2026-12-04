@@ -9,9 +9,9 @@
 
 struct ModuleFramework::ModuleManager::State
 {
-    std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native = std::make_shared<ModuleFramework::Detail::LinuxNativeLibrary>();
+    std::shared_ptr<ModuleFramework::NativeLibrary> native = std::make_shared<ModuleFramework::LinuxNativeLibrary>();
     std::vector<std::filesystem::path> directories;
-    std::map<std::uint32_t, std::shared_ptr<ModuleFramework::Detail::RegisteredModule>, std::less<>> modules;
+    std::map<std::uint32_t, std::shared_ptr<ModuleFramework::RegisteredModule>, std::less<>> modules;
     bool destroying = false;
 };
 
@@ -41,7 +41,7 @@ bool ModuleFramework::ModuleManager::registerModules(std::initializer_list<std::
         if (this->state->modules.contains(id))
             continue;
 
-        auto module = std::make_shared<ModuleFramework::Detail::RegisteredModule>(this->state->native, id);
+        auto module = std::make_shared<ModuleFramework::RegisteredModule>(this->state->native, id);
         module->discover(this->state->directories);
         this->state->modules.emplace(id, std::move(module));
     }
@@ -142,11 +142,11 @@ ModuleFramework::Result ModuleFramework::ModuleManager::reload(
     return result.ok ? this->load(id, required) : result;
 }
 
-std::shared_ptr<ModuleFramework::Detail::IExportEntry> ModuleFramework::ModuleManager::acquireExport(
+std::shared_ptr<ModuleFramework::IExportEntry> ModuleFramework::ModuleManager::acquireExport(
     std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context,
-    std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
-        std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept)
+    std::unique_ptr<ModuleFramework::IExportEntry> (*factory)(
+        std::shared_ptr<ModuleFramework::ExportGroup>, void*) noexcept)
 {
     const auto found = this->state->modules.find(id);
     if (this->state->destroying || found == this->state->modules.end())

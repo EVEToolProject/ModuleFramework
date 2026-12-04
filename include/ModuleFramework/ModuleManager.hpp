@@ -60,25 +60,25 @@ public:
                                               void (*cleanup)(void*) noexcept, void* context)
     {
         auto entry = this->acquireExport(id, required, Interface::id, cleanup, context,
-            [](std::shared_ptr<ModuleFramework::Detail::ExportGroup> group, void* object) noexcept
-                -> std::unique_ptr<ModuleFramework::Detail::IExportEntry> {
-                return std::unique_ptr<ModuleFramework::Detail::IExportEntry>(
-                    new (std::nothrow) ModuleFramework::Detail::ExportEntry<Interface>(
+            [](std::shared_ptr<ModuleFramework::ExportGroup> group, void* object) noexcept
+                -> std::unique_ptr<ModuleFramework::IExportEntry> {
+                return std::unique_ptr<ModuleFramework::IExportEntry>(
+                    new (std::nothrow) ModuleFramework::ExportEntry<Interface>(
                         std::move(group), static_cast<Interface*>(object)));
             });
         return ModuleFramework::Export<Interface>(
-            std::static_pointer_cast<ModuleFramework::Detail::ExportEntry<Interface>>(std::move(entry)));
+            std::static_pointer_cast<ModuleFramework::ExportEntry<Interface>>(std::move(entry)));
     }
 
 private:
     ModuleManager();
     ~ModuleManager();
 
-    std::shared_ptr<ModuleFramework::Detail::IExportEntry> acquireExport(
+    std::shared_ptr<ModuleFramework::IExportEntry> acquireExport(
         std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
         void (*cleanup)(void*) noexcept, void* context,
-        std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
-            std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept);
+        std::unique_ptr<ModuleFramework::IExportEntry> (*factory)(
+            std::shared_ptr<ModuleFramework::ExportGroup>, void*) noexcept);
 
     struct State;
     std::unique_ptr<ModuleFramework::ModuleManager::State> state;

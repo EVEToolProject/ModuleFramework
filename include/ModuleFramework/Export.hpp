@@ -5,42 +5,36 @@
 #include <memory>
 #include <utility>
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
 class ExportBase
 {
 public:
-    ExportBase(const ModuleFramework::Detail::ExportBase&) = delete;
-    ModuleFramework::Detail::ExportBase& operator=(const ModuleFramework::Detail::ExportBase&) = delete;
+    ExportBase(const ModuleFramework::ExportBase&) = delete;
+    ModuleFramework::ExportBase& operator=(const ModuleFramework::ExportBase&) = delete;
 
     void reset() noexcept;
     bool split(void (*cleanup)(void*) noexcept, void* context);
-    bool changeGroup(const ModuleFramework::Detail::ExportBase& destination);
-    bool mergeGroup(const ModuleFramework::Detail::ExportBase& source);
+    bool changeGroup(const ModuleFramework::ExportBase& destination);
+    bool mergeGroup(const ModuleFramework::ExportBase& source);
 
 protected:
     ExportBase() noexcept = default;
-    explicit ExportBase(std::shared_ptr<ModuleFramework::Detail::IExportEntry> reference) noexcept;
+    explicit ExportBase(std::shared_ptr<ModuleFramework::IExportEntry> reference) noexcept;
     ~ExportBase() = default;
-    ExportBase(ModuleFramework::Detail::ExportBase&&) noexcept = default;
-    ModuleFramework::Detail::ExportBase& operator=(ModuleFramework::Detail::ExportBase&&) noexcept = default;
+    ExportBase(ModuleFramework::ExportBase&&) noexcept = default;
+    ModuleFramework::ExportBase& operator=(ModuleFramework::ExportBase&&) noexcept = default;
 
-    std::shared_ptr<ModuleFramework::Detail::IExportEntry> reference;
+    std::shared_ptr<ModuleFramework::IExportEntry> reference;
 };
-}
-
-namespace ModuleFramework
-{
-template<class Interface>
-class ExportAccess;
 
 template<class Interface>
-class Export : public ModuleFramework::Detail::ExportBase
+class Export : public ModuleFramework::ExportBase
 {
 public:
     Export() noexcept = default;
-    explicit Export(std::shared_ptr<ModuleFramework::Detail::ExportEntry<Interface>> entry) noexcept
-        : ModuleFramework::Detail::ExportBase(std::move(entry))
+    explicit Export(std::shared_ptr<ModuleFramework::ExportEntry<Interface>> entry) noexcept
+        : ModuleFramework::ExportBase(std::move(entry))
     {
     }
 
@@ -49,7 +43,7 @@ public:
     Export(ModuleFramework::Export<Interface>&&) noexcept = default;
     ModuleFramework::Export<Interface>& operator=(ModuleFramework::Export<Interface>&&) noexcept = default;
 
-    [[nodiscard]] ModuleFramework::ExportAccess<Interface> acquire() const noexcept;
+    [[nodiscard]] typename ModuleFramework::ExportEntry<Interface>::Access acquire() const noexcept;
 
     // Transfer this handle to a new independently cleaned group.
     [[nodiscard]] ModuleFramework::Export<Interface> extract(void (*cleanup)(void*) noexcept, void* context)

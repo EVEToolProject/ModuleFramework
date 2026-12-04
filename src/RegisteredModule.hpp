@@ -3,12 +3,12 @@
 #include "DynamicLibrary.hpp"
 #include <ModuleFramework/ModuleManager.hpp>
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
-class RegisteredModule : public std::enable_shared_from_this<ModuleFramework::Detail::RegisteredModule>
+class RegisteredModule : public std::enable_shared_from_this<ModuleFramework::RegisteredModule>
 {
 public:
-    RegisteredModule(std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native, std::uint32_t id);
+    RegisteredModule(std::shared_ptr<ModuleFramework::NativeLibrary> native, std::uint32_t id);
     ~RegisteredModule();
     void discover(const std::vector<std::filesystem::path>& directories);
     ModuleFramework::ModuleInfo info(std::uint32_t id) const;
@@ -17,23 +17,23 @@ public:
     ModuleFramework::Result load(const std::vector<std::filesystem::path>& directories,
                                  std::optional<ModuleFramework::Version> required);
     ModuleFramework::Result unload();
-    std::shared_ptr<ModuleFramework::Detail::IExportEntry> acquireExport(
+    std::shared_ptr<ModuleFramework::IExportEntry> acquireExport(
         ModuleFramework::Version required, const char* interfaceId,
         void (*cleanup)(void*) noexcept, void* context,
-        std::unique_ptr<ModuleFramework::Detail::IExportEntry> (*factory)(
-            std::shared_ptr<ModuleFramework::Detail::ExportGroup>, void*) noexcept);
-    ModuleFramework::Detail::ActiveCall acquireAccess() noexcept;
-    std::shared_ptr<ModuleFramework::Detail::ExportGroup> createGroup(
+        std::unique_ptr<ModuleFramework::IExportEntry> (*factory)(
+            std::shared_ptr<ModuleFramework::ExportGroup>, void*) noexcept);
+    ModuleFramework::ActiveCall acquireAccess() noexcept;
+    std::shared_ptr<ModuleFramework::ExportGroup> createGroup(
         void (*cleanup)(void*) noexcept, void* context);
 
 private:
     void destroyInstance() noexcept;
-    std::shared_ptr<ModuleFramework::Detail::NativeLibrary> native;
-    ModuleFramework::Detail::DynamicLibrary library;
+    std::shared_ptr<ModuleFramework::NativeLibrary> native;
+    ModuleFramework::DynamicLibrary library;
     decltype(&::module_framework_destroy_v1) destroy = nullptr;
     ModuleFramework::Module* instance = nullptr;
-    std::vector<std::weak_ptr<ModuleFramework::Detail::IExportCleanup>> exportGroups;
-    ModuleFramework::Detail::ModuleAccessLock accessLock;
+    std::vector<std::weak_ptr<ModuleFramework::IExportCleanup>> exportGroups;
+    ModuleFramework::ModuleAccessLock accessLock;
 };
 
 }

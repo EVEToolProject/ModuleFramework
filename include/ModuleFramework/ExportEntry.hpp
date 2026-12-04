@@ -5,20 +5,17 @@
 #include <memory>
 #include <utility>
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
 template<class Interface>
-class ExportEntry final : public ModuleFramework::Detail::IExportEntry
+class ExportEntry final : public ModuleFramework::IExportEntry
 {
 public:
-    ExportEntry(std::shared_ptr<ModuleFramework::Detail::ExportGroup> group, Interface* object) noexcept
-        : ModuleFramework::Detail::IExportEntry(std::move(group)), object(object)
-    {
-    }
+    class Access;
 
-    Interface* getObject() const noexcept
+    ExportEntry(std::shared_ptr<ModuleFramework::ExportGroup> group, Interface* object) noexcept
+        : ModuleFramework::IExportEntry(std::move(group)), object(object)
     {
-        return this->object;
     }
 
 private:

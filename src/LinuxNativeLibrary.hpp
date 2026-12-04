@@ -2,9 +2,9 @@
 
 #include "NativeLibrary.hpp"
 
-namespace ModuleFramework::Detail
+namespace ModuleFramework
 {
-class LinuxNativeLibrary final : public ModuleFramework::Detail::NativeLibrary
+class LinuxNativeLibrary final : public ModuleFramework::NativeLibrary
 {
 public:
     void* open(const std::filesystem::path& path, std::string& error) override;
