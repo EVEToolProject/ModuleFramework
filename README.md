@@ -55,16 +55,49 @@ are outside the contract. Use glibc 2.35 or newer and a GNU-compatible
 assembler/linker supporting SHF_GNU_RETAIN. Call shutdown on the owning
 thread before destroying host consumer contexts.
 
-Run manager operations and visits on a single owning thread. Consumers declare
-their required version and acquire an interface with a cleanup callback.
-A move-only `Export` allows access through `visit` while the library is loaded.
-Use the interface and any borrowed values within that visit. If a host toolkit
-retains a widget from a visit, keep the corresponding export until the widget
-is detached. Cleanup callbacks detach consumers and reset their exports.
-Keep the cleanup context alive while its export is held. Unload can be retried
-if a consumer retains an export, a visit is active, or the library remains
-mapped. For GCC-built plugins, compile with `-fno-gnu-unique` to avoid
-loader pinning from GNU unique symbols.
+Serialize manager topology, discovery, load, unload, shutdown and status operations
+on the owning thread. Independent consumers may acquire exports and create groups
+concurrently while manager topology is stable; Core protects its group registry.
+The module itself must support the concurrent calls made by its consumers.
+
+Each consumer declares its required module version and owns private, noncopyable,
+nonmovable `Export<T>` slots. Initialize a new slot directly via
+`manager.acquire<T>(id, version, cleanup, context)`, or fill an empty slot with
+`manager.acquireInto(slot, id, version, cleanup, context)` (returns false on failure;
+does not overwrite an occupied slot). A scope-local `auto access = slot.acquire()`
+is also noncopyable and nonmovable. Check it before using
+`access.call<&Interface::method>(args...)`; invoking an invalid access throws
+`ModuleFramework::InvalidExportAccess`. No raw pointer or reference operators exist.
+The interface method must be noexcept; supported results are independent values,
+module interface pointers/references (new exports in the same group), and vectors
+of interface pointers (returned as `std::list<Export<T>>`, with stable element
+addresses). Use direct initialization, list emplacement/splicing or owning
+pointers to stable exports, not assignment or moving an export.
+
+`createExport()` explicitly creates a new independent slot in the same group;
+`createExport(cleanup, context)` creates one in its own group. Use a fresh cleanup
+group when another consumer owns the new export unless the existing cleanup
+context is responsible for both. `createExportInto(slot, ...)` initializes an empty
+existing slot with either grouping option, including a newly emplaced list node.
+`split(cleanup, context)` and
+`changeGroup(destination)` affect only the calling export, reject a live Access
+and never transfer across module instances. `reset()` and destruction revoke all
+Access objects and release their ActiveCall guards. The guard remains held for
+the entire lifetime of a valid Access, not just its call.
+
+Consumers synchronize their own exports, accesses, and cleanup callbacks,
+including reentrant calls: never reset, revoke, or destroy a slot or its access
+while its call is executing. Never expose existing exports, access objects or
+raw module interface pointers to others; create a new export instead. Ensure
+cleanup context and callback code remain valid until the last export in the
+group is gone and any running cleanup has returned. Cleanup executes on the
+unload caller's thread under exclusive module access; it must detach external
+resources and release the corresponding exports without trying to acquire
+the unloading module. Cleanup may run again if an unload is refused.
+An active access prevents cleanup from starting. Core invokes each live group
+once per attempt, releases its temporary ownership and refuses unload if any
+group survives. Unload can also fail if the library remains mapped.
+For GCC-built plugins, compile with `-fno-gnu-unique` to avoid loader pinning.
 
 ## Regression tests
 

@@ -3,7 +3,6 @@
 #include <ModuleFramework/ModuleAccessLock.hpp>
 
 #include <memory>
-#include <vector>
 
 namespace ModuleFramework
 {
@@ -13,35 +12,19 @@ class ExportGroup;
 ModuleFramework::ActiveCall acquireModuleAccess(
     const std::shared_ptr<ModuleFramework::RegisteredModule>& module) noexcept;
 
+// Requires active module access. Core owns the group control block and registry.
 std::shared_ptr<ModuleFramework::ExportGroup> createExportGroup(
     const std::shared_ptr<ModuleFramework::RegisteredModule>& module,
     void (*cleanup)(void*) noexcept, void* context);
 
-class IExportCleanup
+struct AcquiredExport
 {
-public:
-    virtual ~IExportCleanup() = default;
-    virtual bool Cleanup() noexcept = 0;
-};
-
-class IExportEntry
-{
-public:
-    explicit IExportEntry(std::shared_ptr<ModuleFramework::ExportGroup> group) noexcept;
-    virtual ~IExportEntry();
-
-    IExportEntry(const ModuleFramework::IExportEntry&) = delete;
-    ModuleFramework::IExportEntry& operator=(const ModuleFramework::IExportEntry&) = delete;
-
-    std::shared_ptr<ModuleFramework::ExportGroup> getGroup() const noexcept;
-    void setGroup(std::shared_ptr<ModuleFramework::ExportGroup> group) noexcept;
-
-private:
     std::shared_ptr<ModuleFramework::ExportGroup> group;
+    void* object = nullptr;
+    ModuleFramework::ActiveCall guard;
 };
 
-class ExportGroup final : public ModuleFramework::IExportCleanup,
-                          public std::enable_shared_from_this<ModuleFramework::ExportGroup>
+class ExportGroup final
 {
 public:
     ExportGroup(std::shared_ptr<ModuleFramework::RegisteredModule> module,
@@ -50,19 +33,12 @@ public:
     ExportGroup(const ModuleFramework::ExportGroup&) = delete;
     ModuleFramework::ExportGroup& operator=(const ModuleFramework::ExportGroup&) = delete;
 
-    bool Cleanup() noexcept override;
-    std::shared_ptr<ModuleFramework::RegisteredModule> getModule() const noexcept;
-    std::shared_ptr<ModuleFramework::IExportEntry> addEntry(
-        std::unique_ptr<ModuleFramework::IExportEntry> entry);
-    bool adopt(const std::shared_ptr<ModuleFramework::IExportEntry>& entry);
-    bool mergeFrom(ModuleFramework::ExportGroup& source);
+    void Cleanup() noexcept;
+    const std::shared_ptr<ModuleFramework::RegisteredModule>& getModule() const noexcept;
 
 private:
-    void prune() noexcept;
-
     std::shared_ptr<ModuleFramework::RegisteredModule> module;
     void (*cleanup)(void*) noexcept;
     void* context;
-    std::vector<std::weak_ptr<ModuleFramework::IExportEntry>> exports;
 };
 }

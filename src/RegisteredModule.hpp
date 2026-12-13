@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DynamicLibrary.hpp"
+#include <mutex>
 #include <ModuleFramework/ModuleManager.hpp>
 
 namespace ModuleFramework
@@ -17,11 +18,9 @@ public:
     ModuleFramework::Result load(const std::vector<std::filesystem::path>& directories,
                                  std::optional<ModuleFramework::Version> required);
     ModuleFramework::Result unload();
-    std::shared_ptr<ModuleFramework::IExportEntry> acquireExport(
+    ModuleFramework::AcquiredExport acquireExport(
         ModuleFramework::Version required, const char* interfaceId,
-        void (*cleanup)(void*) noexcept, void* context,
-        std::unique_ptr<ModuleFramework::IExportEntry> (*factory)(
-            std::shared_ptr<ModuleFramework::ExportGroup>, void*) noexcept);
+        void (*cleanup)(void*) noexcept, void* context);
     ModuleFramework::ActiveCall acquireAccess() noexcept;
     std::shared_ptr<ModuleFramework::ExportGroup> createGroup(
         void (*cleanup)(void*) noexcept, void* context);
@@ -32,7 +31,8 @@ private:
     ModuleFramework::DynamicLibrary library;
     decltype(&::module_framework_destroy_v1) destroy = nullptr;
     ModuleFramework::Module* instance = nullptr;
-    std::vector<std::weak_ptr<ModuleFramework::IExportCleanup>> exportGroups;
+    std::mutex registryMutex;
+    std::vector<std::weak_ptr<ModuleFramework::ExportGroup>> exportGroups;
     ModuleFramework::ModuleAccessLock accessLock;
 };
 
