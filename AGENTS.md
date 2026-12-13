@@ -4,6 +4,10 @@ Follow the approved [central AGENTS.md](https://github.com/EVEToolProject/master
 
 This repository provides generic module infrastructure, not EVE or GTK integration.
 
+## Git merge policy
+
+Merge only with explicit approval. Integrate feature branches into `master` only with an explicit two-parent merge commit (`git merge --no-ff <feature-branch>` or GitHub **Create a merge commit**). Do not use squash, rebase-and-merge, or fast-forward integration into `master`. Preserve the original feature commits and ancestry; each completed feature integration appears as one merge commit in the first-parent history of `master`. Use `git log --first-parent --oneline master` for the mainline history and `git log --graph --oneline --all` for the full history. This user-approved policy supersedes the former squash-only rule while the central documentation update is pending.
+
 The coding style below is intentionally duplicated from the [central CodingStyle.md](https://github.com/EVEToolProject/master/blob/master/docs/CodingStyle.md). Keep all copies identical.
 
 ## Mandatory C++ coding style
