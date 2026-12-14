@@ -2,7 +2,7 @@
 
 #include <ModuleFramework/Module.hpp>
 #include <ModuleFramework/LibraryStatus.hpp>
-#include <ModuleFramework/Export.hpp>
+#include <ModuleFramework/Export/Export.hpp>
 
 #include <new>
 

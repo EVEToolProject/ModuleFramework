@@ -1,4 +1,4 @@
-#include <ModuleFramework/ExportGroup.hpp>
+#include <ModuleFramework/Export/ExportGroup.hpp>
 
 ModuleFramework::ExportGroup::ExportGroup(
     std::shared_ptr<ModuleFramework::RegisteredModule> module,

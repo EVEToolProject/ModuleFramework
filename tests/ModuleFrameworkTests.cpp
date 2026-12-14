@@ -1,8 +1,8 @@
 #include <ModuleFramework/ModuleManager.hpp>
 
-#include "DynamicLibrary.hpp"
+#include "Library/DynamicLibrary.hpp"
 #include "TestInterfaces.hpp"
-#include "LinuxNativeLibrary.hpp"
+#include "Library/LinuxNativeLibrary.hpp"
 
 #include <algorithm>
 #include <array>

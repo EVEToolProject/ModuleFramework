@@ -1,6 +1,6 @@
 #pragma once
 
-#include "DynamicLibrary.hpp"
+#include "Library/DynamicLibrary.hpp"
 #include <mutex>
 #include <ModuleFramework/ModuleManager.hpp>
 

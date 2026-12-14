@@ -1,9 +1,9 @@
 #pragma once
 
-#include <ModuleFramework/ExportGroup.hpp>
+#include <ModuleFramework/Export/ExportGroup.hpp>
 
 #include <memory>
-#include <ModuleFramework/ExportTraits.hpp>
+#include <ModuleFramework/Export/ExportTraits.hpp>
 #include <list>
 #include <exception>
 #include <functional>

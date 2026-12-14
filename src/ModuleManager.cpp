@@ -1,7 +1,7 @@
 #include <ModuleFramework/ModuleManager.hpp>
 
 #include "RegisteredModule.hpp"
-#include "LinuxNativeLibrary.hpp"
+#include "Library/LinuxNativeLibrary.hpp"
 
 #include <algorithm>
 #include <fstream>
