@@ -12,16 +12,43 @@
 
 namespace ModuleFramework
 {
+struct CreateExportTag {};
+inline constexpr ModuleFramework::CreateExportTag CreateExport{};
+
 template<class Interface>
 class Export
 {
 public:
     class Access;
 
-    Export() noexcept = default;
     Export(std::shared_ptr<ModuleFramework::ExportGroup> group, Interface* object) noexcept
         : object(group ? object : nullptr), group(object ? std::move(group) : nullptr)
     {
+    }
+
+    Export(ModuleFramework::CreateExportTag, const ModuleFramework::Export<Interface>& source)
+    {
+        if (!source.group)
+            return;
+        const auto guard = ModuleFramework::acquireModuleAccess(source.group->getModule());
+        if (guard)
+        {
+            this->group = source.group;
+            this->object = source.object;
+        }
+    }
+
+    Export(ModuleFramework::CreateExportTag, const ModuleFramework::Export<Interface>& source,
+           void (*cleanup)(void*) noexcept, void* context)
+    {
+        if (!source.group || !cleanup)
+            return;
+        const auto guard = ModuleFramework::acquireModuleAccess(source.group->getModule());
+        if (!guard)
+            return;
+        this->group = ModuleFramework::createExportGroup(source.group->getModule(), cleanup, context);
+        if (this->group)
+            this->object = source.object;
     }
 
     ~Export() { this->reset(); }
@@ -35,55 +62,15 @@ public:
 
     void reset() noexcept;
 
-    // Initialize an empty consumer-owned slot. Requires active module access.
-    bool initialize(std::shared_ptr<ModuleFramework::ExportGroup> group, Interface* object) noexcept
-    {
-        if (this->group || !group || !object)
-            return false;
-        this->object = object;
-        this->group = std::move(group);
-        return true;
-    }
-
     [[nodiscard]] ModuleFramework::Export<Interface> createExport() const
     {
-        if (!this->group)
-            return {};
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
-        if (!guard)
-            return {};
-        return ModuleFramework::Export<Interface>(this->group, this->object);
+        return ModuleFramework::Export<Interface>(ModuleFramework::CreateExport, *this);
     }
 
     [[nodiscard]] ModuleFramework::Export<Interface> createExport(
         void (*cleanup)(void*) noexcept, void* context) const
     {
-        if (!this->group || !cleanup)
-            return {};
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
-        if (!guard)
-            return {};
-        return ModuleFramework::Export<Interface>(
-            ModuleFramework::createExportGroup(this->group->getModule(), cleanup, context), this->object);
-    }
-
-    // Create an additional export in an existing empty slot (e.g. a list node).
-    bool createExportInto(ModuleFramework::Export<Interface>& destination) const
-    {
-        if (!this->group)
-            return false;
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
-        return guard && destination.initialize(this->group, this->object);
-    }
-
-    bool createExportInto(ModuleFramework::Export<Interface>& destination,
-                          void (*cleanup)(void*) noexcept, void* context) const
-    {
-        if (!this->group || !cleanup)
-            return false;
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
-        return guard && destination.initialize(
-            ModuleFramework::createExportGroup(this->group->getModule(), cleanup, context), this->object);
+        return ModuleFramework::Export<Interface>(ModuleFramework::CreateExport, *this, cleanup, context);
     }
 
     bool split(void (*cleanup)(void*) noexcept, void* context)
@@ -138,9 +125,6 @@ template<class Interface>
 ModuleFramework::Export<Interface> makeExport(
     const std::shared_ptr<ModuleFramework::ExportGroup>& group, Interface* object)
 {
-    if (!group || !object)
-        return {};
-
     return ModuleFramework::Export<Interface>(group, object);
 }
 

@@ -64,14 +64,6 @@ public:
             static_cast<Interface*>(acquired.object));
     }
 
-    template<class Interface>
-    bool acquireInto(ModuleFramework::Export<Interface>& destination, std::uint32_t id,
-                     ModuleFramework::Version required, void (*cleanup)(void*) noexcept, void* context)
-    {
-        auto acquired = this->acquireExport(id, required, Interface::id, cleanup, context);
-        return destination.initialize(std::move(acquired.group), static_cast<Interface*>(acquired.object));
-    }
-
 private:
     ModuleManager();
     ~ModuleManager();

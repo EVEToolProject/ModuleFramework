@@ -62,9 +62,8 @@ The module itself must support the concurrent calls made by its consumers.
 
 Each consumer declares its required module version and owns private, noncopyable,
 nonmovable `Export<T>` slots. Initialize a new slot directly via
-`manager.acquire<T>(id, version, cleanup, context)`, or fill an empty slot with
-`manager.acquireInto(slot, id, version, cleanup, context)` (returns false on failure;
-does not overwrite an occupied slot). A scope-local `auto access = slot.acquire()`
+`manager.acquire<T>(id, version, cleanup, context)`. Reset permanently invalidates that instance.
+Construct a new export after reload. A scope-local `auto access = slot.acquire()`
 is also noncopyable and nonmovable. Check it before using
 `access.call<&Interface::method>(args...)`; invoking an invalid access throws
 `ModuleFramework::InvalidExportAccess`. No raw pointer or reference operators exist.
@@ -77,8 +76,9 @@ pointers to stable exports, not assignment or moving an export.
 `createExport()` explicitly creates a new independent slot in the same group;
 `createExport(cleanup, context)` creates one in its own group. Use a fresh cleanup
 group when another consumer owns the new export unless the existing cleanup
-context is responsible for both. `createExportInto(slot, ...)` initializes an empty
-existing slot with either grouping option, including a newly emplaced list node.
+context is responsible for both. Construct list nodes directly with
+`exports.emplace_back(ModuleFramework::CreateExport, source)` or append
+`cleanup, context` to create a separate group.
 `split(cleanup, context)` and
 `changeGroup(destination)` affect only the calling export, reject a live Access
 and never transfer across module instances. `reset()` and destruction revoke all

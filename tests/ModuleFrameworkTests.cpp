@@ -240,13 +240,11 @@ bool testExports(ModuleFramework::ModuleManager& manager)
     {
         ModuleFramework::Export<::ITestExport> first;
         bool denied = false;
-    } context;
-
-    manager.acquireInto(context.first, ::testId, {1, 0}, [](void* pointer) noexcept {
+    } context{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* pointer) noexcept {
         auto& context = *static_cast<CleanupContext*>(pointer);
         context.denied = !context.first.acquire();
         context.first.reset();
-    }, &context);
+    }, &context)};
 
     int refused = 0;
     auto second = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, [](void* context) noexcept {
@@ -282,6 +280,7 @@ bool testExports(ModuleFramework::ModuleManager& manager)
         || !::check(!context.first.acquire(), "old export remains invalid after reload"))
         return false;
 
+    static_assert(!std::is_default_constructible_v<ModuleFramework::Export<::ITestExport>>);
     static_assert(!std::is_copy_constructible_v<ModuleFramework::Export<::ITestExport>>);
     static_assert(!std::is_move_constructible_v<ModuleFramework::Export<::ITestExport>>);
     static_assert(!std::is_copy_assignable_v<ModuleFramework::Export<::ITestExport>>);
@@ -309,7 +308,8 @@ bool testExports(ModuleFramework::ModuleManager& manager)
     }
     catch (const ModuleFramework::InvalidExportAccess&) {}
 
-    manager.acquireInto(*exported, ::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+    exported.reset(new ModuleFramework::Export<::ITestExport>(
+        manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr)));
     auto alive = exported->acquire();
     exported.reset();
     if (!::check(!alive && manager.reload(::testId).ok, "destruction revokes and releases guards"))
@@ -330,14 +330,12 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
         ModuleFramework::Export<::ITestExport> root;
         std::list<ModuleFramework::Export<::ISecondTestExport>> children;
         int cleanups = 0;
-    } consumer;
-
-    manager.acquireInto(consumer.root, ::testId, {1, 0}, [](void* context) noexcept {
+    } consumer{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
         auto& consumer = *static_cast<Consumer*>(context);
         ++consumer.cleanups;
         consumer.root.reset();
         consumer.children.clear();
-    }, &consumer);
+    }, &consumer), {}, 0};
 
     {
         auto access = consumer.root.acquire();
@@ -346,9 +344,8 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
         consumer.children = access.call<&::ITestExport::children>();
         auto child = access.call<&::ITestExport::child>();
         auto reference = access.call<&::ITestExport::childReference>();
-        auto& extra = consumer.children.emplace_back();
-        if (!::check(child.createExportInto(extra) && !reference.createExportInto(extra), "initialize only an empty list slot")
-            || !::check(consumer.children.size() == 3 && consumer.children.front().acquire()
+        consumer.children.emplace_back(ModuleFramework::CreateExport, child);
+        if (!::check(consumer.children.size() == 3 && consumer.children.front().acquire()
                      && consumer.children.back().acquire() && child.acquire() && reference.acquire(),
                      "typed child results"))
             return false;
@@ -411,16 +408,15 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
         ModuleFramework::Export<::ISecondTestExport> destination;
         int sourceCalls = 0;
         int destinationCalls = 0;
-    } order;
-    manager.acquireInto(order.source, ::testId, {1, 0}, [](void* context) noexcept {
+    } order{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
         auto& order = *static_cast<CleanupOrder*>(context);
         ++order.sourceCalls;
         order.destination.reset();
         order.source.reset();
-    }, &order);
-    manager.acquireInto(order.destination, ::testId, {1, 0}, [](void* context) noexcept {
+    }, &order),
+    manager.acquire<::ISecondTestExport>(::testId, {1, 0}, [](void* context) noexcept {
         ++static_cast<CleanupOrder*>(context)->destinationCalls;
-    }, &order);
+    }, &order)};
     if (!::check(manager.unload(::testId).ok && order.sourceCalls == 1 && order.destinationCalls == 0,
                  "earlier cleanup can expire a later group")
         || !::check(manager.load(::testId).ok, "load after cross-group cleanup"))
