@@ -60,33 +60,31 @@ on the owning thread. Independent consumers may acquire exports and create group
 concurrently while manager topology is stable; Core protects its group registry.
 The module itself must support the concurrent calls made by its consumers.
 
-Each consumer declares its required module version and owns private, noncopyable,
-nonmovable `Export<T>` slots. Initialize a new slot directly via
-`manager.acquire<T>(id, version, cleanup, context)`. Reset permanently invalidates that instance.
-Construct a new export after reload. A scope-local `auto access = slot.acquire()`
-is also noncopyable and nonmovable. Check it before using
-`access.call<&Interface::method>(args...)`; invoking an invalid access throws
-`ModuleFramework::InvalidExportAccess`. No raw pointer or reference operators exist.
-The interface method must be noexcept; supported results are independent values,
-module interface pointers/references (new exports in the same group), and vectors
-of interface pointers (returned as `std::list<Export<T>>`, with stable element
-addresses). Use direct initialization, list emplacement/splicing or owning
-pointers to stable exports, not assignment or moving an export.
+Each consumer owns its exports through `std::unique_ptr<ModuleFramework::Export<T>>`.
+The public name denotes `ModuleManager::Export<T>`. Only the manager packages
+a group and interface pointer into its private typed acquisition result.
 
-`createExport()` explicitly creates a new independent slot in the same group;
-`createExport(cleanup, context)` creates one in its own group. Use a fresh cleanup
-group when another consumer owns the new export unless the existing cleanup
-context is responsible for both. Construct list nodes directly with
-`exports.emplace_back(ModuleFramework::CreateExport, source)` or append
-`cleanup, context` to create a separate group.
-`split(cleanup, context)` and
-`changeGroup(destination)` affect only the calling export, reject a live Access
-and never transfer across module instances. `reset()` and destruction revoke all
-Access objects and release their ActiveCall guards. The guard remains held for
-the entire lifetime of a valid Access, not just its call.
+Check the pointer returned by `manager.acquire<T>(id, version, cleanup, context)`
+before calling `auto access = owner->acquire()`. Check the access before using
+`access.call<&Interface::method>(args...)`. Invalid access throws
+`ModuleFramework::InvalidExportAccess`. Exports and accesses cannot be copied or
+moved. Moving the owning pointer preserves the address and outstanding accesses.
+Destroying the export through `owner.reset()` revokes every access and releases
+its guards. Acquire a fresh export after reload.
+
+Interface methods are noexcept. Independent values pass through directly.
+Interface pointers and references produce new owners in the same group.
+Vectors of interface pointers become `std::vector<std::unique_ptr<Export<T>>>`.
+A null result or failed export creation produces a null owner, preserving the
+position of each vector element.
+
+Use `owner->createExport()` for the same group or
+`owner->createExport(cleanup, context)` for an independent consumer.
+`owner->split(cleanup, context)` and `owner->changeGroup(*destination)` affect
+only the calling export and reject live access or cross-module transfers.
 
 Consumers synchronize their own exports, accesses, and cleanup callbacks,
-including reentrant calls: never reset, revoke, or destroy a slot or its access
+including reentrant calls: never reset, revoke, or destroy an export or its access
 while its call is executing. Never expose existing exports, access objects or
 raw module interface pointers to others; create a new export instead. Ensure
 cleanup context and callback code remain valid until the last export in the

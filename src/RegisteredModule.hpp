@@ -18,7 +18,7 @@ public:
     ModuleFramework::Result load(const std::vector<std::filesystem::path>& directories,
                                  std::optional<ModuleFramework::Version> required);
     ModuleFramework::Result unload();
-    ModuleFramework::AcquiredExport acquireExport(
+    ModuleFramework::RawExport acquireExport(
         ModuleFramework::Version required, const char* interfaceId,
         void (*cleanup)(void*) noexcept, void* context);
     ModuleFramework::ActiveCall acquireAccess() noexcept;

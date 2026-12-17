@@ -139,7 +139,7 @@ ModuleFramework::Result ModuleFramework::RegisteredModule::unload()
     return {true, "Unloaded."};
 }
 
-ModuleFramework::AcquiredExport ModuleFramework::RegisteredModule::acquireExport(
+ModuleFramework::RawExport ModuleFramework::RegisteredModule::acquireExport(
     ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context)
 {

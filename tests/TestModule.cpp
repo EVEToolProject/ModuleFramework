@@ -49,7 +49,7 @@ public:
     }
 
 private:
-    std::vector<::ISecondTestExport*> childObjects{this, this};
+    std::vector<::ISecondTestExport*> childObjects{this, nullptr, this};
 };
 }
 

@@ -142,7 +142,7 @@ ModuleFramework::Result ModuleFramework::ModuleManager::reload(
     return result.ok ? this->load(id, required) : result;
 }
 
-ModuleFramework::AcquiredExport ModuleFramework::ModuleManager::acquireExport(
+ModuleFramework::RawExport ModuleFramework::ModuleManager::acquireExport(
     std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
     void (*cleanup)(void*) noexcept, void* context)
 {

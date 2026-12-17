@@ -17,7 +17,7 @@ std::shared_ptr<ModuleFramework::ExportGroup> createExportGroup(
     const std::shared_ptr<ModuleFramework::RegisteredModule>& module,
     void (*cleanup)(void*) noexcept, void* context);
 
-struct AcquiredExport
+struct RawExport
 {
     std::shared_ptr<ModuleFramework::ExportGroup> group;
     void* object = nullptr;

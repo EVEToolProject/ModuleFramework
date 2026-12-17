@@ -12,7 +12,7 @@
 #include <iostream>
 #include <thread>
 #include <atomic>
-#include <list>
+#include <vector>
 
 namespace
 {
@@ -238,11 +238,11 @@ bool testExports(ModuleFramework::ModuleManager& manager)
 {
     struct CleanupContext
     {
-        ModuleFramework::Export<::ITestExport> first;
+        std::unique_ptr<ModuleFramework::Export<::ITestExport>> first;
         bool denied = false;
     } context{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* pointer) noexcept {
         auto& context = *static_cast<CleanupContext*>(pointer);
-        context.denied = !context.first.acquire();
+        context.denied = !context.first->acquire();
         context.first.reset();
     }, &context)};
 
@@ -251,9 +251,11 @@ bool testExports(ModuleFramework::ModuleManager& manager)
         ++*static_cast<int*>(context);
     }, &refused);
 
+    if (!context.first || !second)
+        return false;
     {
-        auto firstAccess = context.first.acquire();
-        auto secondAccess = second.acquire();
+        auto firstAccess = context.first->acquire();
+        auto secondAccess = second->acquire();
         if (!::check(firstAccess && secondAccess && firstAccess.call<&::ITestExport::value>() == 42
                      && secondAccess.call<&::ISecondTestExport::otherValue>() == 17,
                      "one access permits multiple typed calls")
@@ -270,14 +272,14 @@ bool testExports(ModuleFramework::ModuleManager& manager)
 
     if (!::check(!manager.unload(::testId).ok && manager.isLoaded(::testId) && refused == 1,
                  "cleanup refusal blocks unload")
-        || !::check(context.denied && !context.first.acquire(), "exclusive cleanup blocks new access")
-        || !::check(static_cast<bool>(second.acquire()), "refusing export remains usable"))
+        || !::check(context.denied && !context.first, "exclusive cleanup blocks new access")
+        || !::check(static_cast<bool>(second->acquire()), "refusing export remains usable"))
         return false;
 
     second.reset();
     if (!::check(manager.unload(::testId).ok, "unload after consumer release")
         || !::check(manager.load(::testId).ok, "load after export cleanup")
-        || !::check(!context.first.acquire(), "old export remains invalid after reload"))
+        || !::check(!context.first, "old export remains invalid after reload"))
         return false;
 
     static_assert(!std::is_default_constructible_v<ModuleFramework::Export<::ITestExport>>);
@@ -290,15 +292,20 @@ bool testExports(ModuleFramework::ModuleManager& manager)
     static_assert(!std::is_copy_assignable_v<ModuleFramework::Export<::ITestExport>::Access>);
     static_assert(!std::is_move_assignable_v<ModuleFramework::Export<::ITestExport>::Access>);
 
-    auto exported = std::unique_ptr<ModuleFramework::Export<::ITestExport>>(
-        new ModuleFramework::Export<::ITestExport>(manager.acquire<::ITestExport>(
-            ::testId, {1, 0}, [](void*) noexcept {}, nullptr)));
+    static_assert(!std::is_constructible_v<ModuleFramework::Export<::ITestExport>,
+                  std::shared_ptr<ModuleFramework::ExportGroup>, ::ITestExport*>);
+    if (!::check(!manager.acquire<::ITestExport>(::testId, {1, 0}, nullptr, nullptr),
+                 "missing cleanup returns a null pointer"))
+        return false;
+    auto exported = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+    if (!::check(exported && !exported->createExport(nullptr, nullptr), "invalid clone returns null"))
+        return false;
     auto access = exported->acquire();
     auto other = exported->acquire();
     auto third = exported->acquire();
     other.revoke();
-    exported->reset();
-    if (!::check(!access && !other && !third && !exported->acquire(), "reset revokes all accesses")
+    exported.reset();
+    if (!::check(!access && !other && !third && !exported, "reset revokes all accesses")
         || !::check(manager.reload(::testId).ok, "revocation releases all guards"))
         return false;
     try
@@ -308,10 +315,15 @@ bool testExports(ModuleFramework::ModuleManager& manager)
     }
     catch (const ModuleFramework::InvalidExportAccess&) {}
 
-    exported.reset(new ModuleFramework::Export<::ITestExport>(
-        manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr)));
+    exported = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+    if (!exported)
+        return false;
     auto alive = exported->acquire();
-    exported.reset();
+    auto moved = std::move(exported);
+    if (!::check(!exported && moved && alive && alive.call<&::ITestExport::value>() == 42,
+                 "moving ownership preserves access"))
+        return false;
+    moved.reset();
     if (!::check(!alive && manager.reload(::testId).ok, "destruction revokes and releases guards"))
         return false;
     try
@@ -327,8 +339,8 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
 {
     struct Consumer
     {
-        ModuleFramework::Export<::ITestExport> root;
-        std::list<ModuleFramework::Export<::ISecondTestExport>> children;
+        std::unique_ptr<ModuleFramework::Export<::ITestExport>> root;
+        std::vector<std::unique_ptr<ModuleFramework::Export<::ISecondTestExport>>> children;
         int cleanups = 0;
     } consumer{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
         auto& consumer = *static_cast<Consumer*>(context);
@@ -338,15 +350,21 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
     }, &consumer), {}, 0};
 
     {
-        auto access = consumer.root.acquire();
+        if (!consumer.root)
+            return false;
+        auto access = consumer.root->acquire();
         if (!::check(access && access.call<&::ITestExport::value>() == 42, "scalar call"))
             return false;
         consumer.children = access.call<&::ITestExport::children>();
         auto child = access.call<&::ITestExport::child>();
         auto reference = access.call<&::ITestExport::childReference>();
-        consumer.children.emplace_back(ModuleFramework::CreateExport, child);
-        if (!::check(consumer.children.size() == 3 && consumer.children.front().acquire()
-                     && consumer.children.back().acquire() && child.acquire() && reference.acquire(),
+        if (!child || !reference)
+            return false;
+        consumer.children.push_back(child->createExport());
+        if (!::check(consumer.children.size() == 4 && consumer.children.front()
+                     && !consumer.children[1] && consumer.children[2]
+                     && consumer.children.back() && consumer.children.front()->acquire()
+                     && consumer.children.back()->acquire() && child->acquire() && reference->acquire(),
                      "typed child results"))
             return false;
     }
@@ -362,7 +380,9 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
         auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
             ++*static_cast<int*>(context);
         }, &unusedCleanups);
-        auto access = root.acquire();
+        if (!root)
+            return false;
+        auto access = root->acquire();
         if (!::check(static_cast<bool>(access), "temporary root access"))
             return false;
         auto child = access.call<&::ITestExport::child>();
@@ -378,20 +398,26 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
     auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
         ++*static_cast<int*>(context);
     }, &sourceCalls);
-    auto child = root.acquire().call<&::ITestExport::child>();
-    auto clone = child.createExport();
-    auto independent = child.createExport([](void* context) noexcept {
+    if (!root)
+        return false;
+    auto child = root->acquire().call<&::ITestExport::child>();
+    if (!child)
+        return false;
+    auto clone = child->createExport();
+    auto independent = child->createExport([](void* context) noexcept {
         ++*static_cast<int*>(context);
     }, &destinationCalls);
+    if (!clone || !independent)
+        return false;
     {
-        auto access = child.acquire();
-        if (!::check(!child.split([](void*) noexcept {}, nullptr) && !child.changeGroup(independent),
+        auto access = child->acquire();
+        if (!::check(!child->split([](void*) noexcept {}, nullptr) && !child->changeGroup(*independent),
                      "live access prevents group change and split"))
             return false;
     }
-    if (!::check(child.changeGroup(independent) && clone.split([](void*) noexcept {}, nullptr),
+    if (!::check(child->changeGroup(*independent) && clone->split([](void*) noexcept {}, nullptr),
                  "individual group change and split")
-        || !::check(root.changeGroup(independent), "cross-interface group change")
+        || !::check(root->changeGroup(*independent), "cross-interface group change")
         || !::check(!manager.unload(::testId).ok && sourceCalls == 0 && destinationCalls == 1,
                      "only remaining groups receive cleanup"))
         return false;
@@ -404,8 +430,8 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
 
     struct CleanupOrder
     {
-        ModuleFramework::Export<::ITestExport> source;
-        ModuleFramework::Export<::ISecondTestExport> destination;
+        std::unique_ptr<ModuleFramework::Export<::ITestExport>> source;
+        std::unique_ptr<ModuleFramework::Export<::ISecondTestExport>> destination;
         int sourceCalls = 0;
         int destinationCalls = 0;
     } order{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
@@ -430,8 +456,8 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
             for (int repeat = 0; repeat < 200; ++repeat)
             {
                 auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
-                const bool available = static_cast<bool>(root.acquire());
-                if (!available || !root.split([](void*) noexcept {}, nullptr))
+                const bool available = root && static_cast<bool>(root->acquire());
+                if (!available || !root->split([](void*) noexcept {}, nullptr))
                     success = false;
             }
         });
