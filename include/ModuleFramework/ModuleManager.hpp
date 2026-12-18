@@ -60,9 +60,9 @@ public:
 
     template<class Interface>
     [[nodiscard]] std::unique_ptr<ModuleFramework::ModuleManager::Export<Interface>> acquire(
-        std::uint32_t id, ModuleFramework::Version required, void (*cleanup)(void*) noexcept, void* context)
+        std::uint32_t id, ModuleFramework::Version required, ModuleFramework::ExportGroup& consumer)
     {
-        auto acquired = this->acquireExport(id, required, Interface::id, cleanup, context);
+        auto acquired = this->acquireExport(id, required, Interface::id, consumer);
         return ModuleFramework::ModuleManager::makeExport(
             std::move(acquired.group), static_cast<Interface*>(acquired.object));
     }
@@ -71,18 +71,18 @@ private:
     template<class Interface>
     struct AcquiredExport
     {
-        explicit AcquiredExport(std::shared_ptr<ModuleFramework::ExportGroup> group, Interface* object) noexcept
+        explicit AcquiredExport(std::shared_ptr<ModuleFramework::ExportGroup::Registration> group, Interface* object) noexcept
             : group(std::move(group)), object(object)
         {
         }
 
-        std::shared_ptr<ModuleFramework::ExportGroup> group;
+        std::shared_ptr<ModuleFramework::ExportGroup::Registration> group;
         Interface* object;
     };
 
     template<class Interface>
     static std::unique_ptr<ModuleFramework::ModuleManager::Export<Interface>> makeExport(
-        std::shared_ptr<ModuleFramework::ExportGroup> group, Interface* object)
+        std::shared_ptr<ModuleFramework::ExportGroup::Registration> group, Interface* object)
     {
         if (!group || !object)
             return nullptr;
@@ -92,14 +92,14 @@ private:
     }
 
     template<class T>
-    static auto wrapExportResult(const std::shared_ptr<ModuleFramework::ExportGroup>& group, T&& result);
+    static auto wrapExportResult(const std::shared_ptr<ModuleFramework::ExportGroup::Registration>& group, T&& result);
 
     ModuleManager();
     ~ModuleManager();
 
     ModuleFramework::RawExport acquireExport(
         std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
-        void (*cleanup)(void*) noexcept, void* context);
+        ModuleFramework::ExportGroup& consumer);
 
     struct State;
     std::unique_ptr<ModuleFramework::ModuleManager::State> state;

@@ -60,41 +60,43 @@ on the owning thread. Independent consumers may acquire exports and create group
 concurrently while manager topology is stable; Core protects its group registry.
 The module itself must support the concurrent calls made by its consumers.
 
-Each consumer owns its exports through `std::unique_ptr<ModuleFramework::Export<T>>`.
-The public name denotes `ModuleManager::Export<T>`. Only the manager packages
-a group and interface pointer into its private typed acquisition result.
+Derive the consumer from `ModuleFramework::ExportGroup` and override
+`void cleanup() noexcept`. Pass `*this` to `manager.acquire<T>(id, version, *this)`.
+Use one group per module at a time. Multiple acquisitions share a registration
+until its last export is released or invalidated. An empty group can be reused.
 
-Check the pointer returned by `manager.acquire<T>(id, version, cleanup, context)`
-before calling `auto access = owner->acquire()`. Check the access before using
-`access.call<&Interface::method>(args...)`. Invalid access throws
-`ModuleFramework::InvalidExportAccess`. Exports and accesses cannot be copied or
-moved. Moving the owning pointer preserves the address and outstanding accesses.
-Destroying the export through `owner.reset()` revokes every access and releases
-its guards. Acquire a fresh export after reload.
+Acquisition, cloning and interface results return `std::unique_ptr<ModuleFramework::Export<T>>`.
+A null pointer means creation failed or the module returned null. A non-null
+pointer can outlive the module. Test `owner && *owner` for a live export.
+Calling `owner->acquire()` on an invalidated export throws `InvalidExportAccess`.
+A temporarily busy module returns an empty access. Check the access before using
+`access.call<&Interface::method>(args...)`. Calling through a revoked access
+throws `InvalidExportAccess`. Interface methods are noexcept. Independent values
+pass through directly. Interface pointers and references share the parent group.
+Vectors become `std::vector<std::unique_ptr<Export<T>>>` with null positions preserved.
 
-Interface methods are noexcept. Independent values pass through directly.
-Interface pointers and references produce new owners in the same group.
-Vectors of interface pointers become `std::vector<std::unique_ptr<Export<T>>>`.
-A null result or failed export creation produces a null owner, preserving the
-position of each vector element.
+Exports and accesses cannot be copied or moved. Moving the owning pointer preserves
+the export address. Destroying an export revokes its accesses. Keep each export
+private to its consumer. Clone with `owner->createExport()` or pass another group
+to `owner->createExport(consumer)`. Use `owner->split(consumer)` or
+`owner->changeGroup(*destination)` to transfer a single export without live
+accesses. Cross-module transfers are rejected.
 
-Use `owner->createExport()` for the same group or
-`owner->createExport(cleanup, context)` for an independent consumer.
-`owner->split(cleanup, context)` and `owner->changeGroup(*destination)` affect
-only the calling export and reject live access or cross-module transfers.
+An active access prevents unload from starting. With exclusive module access,
+Core calls each still-live group's `cleanup()` once, without holding the registry
+mutex. Detach external resources such as GTK widgets here. Cleanup may release
+exports or destroy other consumers. After all callbacks, Core invalidates every
+remaining export before destroying the module and closing its library. The module
+owns the underlying objects. Invalidated exports never revive on reload.
+Destroying a consumer also invalidates escaped exports and revokes their accesses,
+without calling virtual cleanup from the base destructor.
 
-Consumers synchronize their own exports, accesses, and cleanup callbacks,
-including reentrant calls: never reset, revoke, or destroy an export or its access
-while its call is executing. Never expose existing exports, access objects or
-raw module interface pointers to others; create a new export instead. Ensure
-cleanup context and callback code remain valid until the last export in the
-group is gone and any running cleanup has returned. Cleanup executes on the
-unload caller's thread under exclusive module access; it must detach external
-resources and release the corresponding exports without trying to acquire
-the unloading module. Cleanup may run again if an unload is refused.
-An active access prevents cleanup from starting. Core invokes each live group
-once per attempt, releases its temporary ownership and refuses unload if any
-group survives. Unload can also fail if the library remains mapped.
+Serialize consumer destruction with unload and synchronize operations on each
+group, including cleanup and invalidation. Never destroy, reset or revoke an owner
+or access during a call, including via reentrancy. Run cleanup on the consumer's
+required thread. Do not wait for operations blocked by unload. Independent groups
+can register concurrently while manager topology is stable.
+
 For GCC-built plugins, compile with `-fno-gnu-unique` to avoid loader pinning.
 
 ## Regression tests

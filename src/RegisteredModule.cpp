@@ -106,22 +106,19 @@ ModuleFramework::Result ModuleFramework::RegisteredModule::unload()
     const ModuleFramework::ExclusiveAccess access(this->accessLock);
     if (!access)
         return {false, "The module has an active operation."};
-    // Exclusive module access prevents new groups. Never hold the registry mutex
-    // while invoking consumer code, and release every temporary group before checking.
-    std::vector<std::weak_ptr<ModuleFramework::ExportGroup>> groups;
+    // No new registrations while exclusive. A callback may destroy another
+    // consumer, so lock each weak reference only for the duration of its turn.
+    std::vector<std::weak_ptr<ModuleFramework::ExportGroup::Registration>> groups;
     {
         const std::lock_guard lock(this->registryMutex);
-        groups = this->exportGroups;
+        groups.swap(this->exportGroups);
     }
     for (const auto& reference : groups)
         if (const auto group = reference.lock())
-            group->Cleanup();
-    {
-        const std::lock_guard lock(this->registryMutex);
-        std::erase_if(this->exportGroups, [](const auto& reference) { return reference.expired(); });
-        if (!this->exportGroups.empty())
-            return {false, "Consumers still hold exported objects."};
-    }
+            group->runCleanup();
+    for (const auto& reference : groups)
+        if (const auto group = reference.lock())
+            group->invalidate();
 
     this->destroyInstance();
     this->destroy = nullptr;
@@ -141,10 +138,10 @@ ModuleFramework::Result ModuleFramework::RegisteredModule::unload()
 
 ModuleFramework::RawExport ModuleFramework::RegisteredModule::acquireExport(
     ModuleFramework::Version required, const char* interfaceId,
-    void (*cleanup)(void*) noexcept, void* context)
+    ModuleFramework::ExportGroup& consumer)
 {
     ModuleFramework::ActiveCall call(this->accessLock);
-    if (!call || !cleanup || !this->instance || !this->library.version()
+    if (!call || !this->instance || !this->library.version()
         || !ModuleFramework::isCompatible(*this->library.version(), required))
         return {};
 
@@ -156,29 +153,32 @@ ModuleFramework::RawExport ModuleFramework::RegisteredModule::acquireExport(
     if (!object)
         return {};
 
-    auto group = this->createGroup(cleanup, context);
+    auto group = this->createGroup(consumer);
     if (!group)
         return {};
     return {std::move(group), object, std::move(call)};
 }
 
-std::shared_ptr<ModuleFramework::ExportGroup> ModuleFramework::RegisteredModule::createGroup(
-    void (*cleanup)(void*) noexcept, void* context)
+std::shared_ptr<ModuleFramework::ExportGroup::Registration> ModuleFramework::RegisteredModule::createGroup(
+    ModuleFramework::ExportGroup& consumer)
 {
     const auto owner = this->weak_from_this().lock();
-    if (!owner || !cleanup)
+    if (!owner)
         return {};
 
-    auto group = std::make_shared<ModuleFramework::ExportGroup>(owner, cleanup, context);
     const std::lock_guard lock(this->registryMutex);
+    if (auto current = ModuleFramework::ExportGroup::Registration::current(consumer))
+        return current->getModule() == owner ? current : nullptr;
+    auto group = std::make_shared<ModuleFramework::ExportGroup::Registration>(owner, consumer);
     std::erase_if(this->exportGroups, [](const auto& reference) { return reference.expired(); });
     this->exportGroups.push_back(group);
+    group->bind(group);
     return group;
 }
 
-std::shared_ptr<ModuleFramework::ExportGroup> ModuleFramework::createExportGroup(
+std::shared_ptr<ModuleFramework::ExportGroup::Registration> ModuleFramework::createExportGroup(
     const std::shared_ptr<ModuleFramework::RegisteredModule>& module,
-    void (*cleanup)(void*) noexcept, void* context)
+    ModuleFramework::ExportGroup& consumer)
 {
-    return module ? module->createGroup(cleanup, context) : nullptr;
+    return module ? module->createGroup(consumer) : nullptr;
 }

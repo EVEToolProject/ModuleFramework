@@ -7,38 +7,60 @@
 namespace ModuleFramework
 {
 class RegisteredModule;
-class ExportGroup;
+class ExportLink;
 
 ModuleFramework::ActiveCall acquireModuleAccess(
     const std::shared_ptr<ModuleFramework::RegisteredModule>& module) noexcept;
 
-// Requires active module access. Core owns the group control block and registry.
-std::shared_ptr<ModuleFramework::ExportGroup> createExportGroup(
-    const std::shared_ptr<ModuleFramework::RegisteredModule>& module,
-    void (*cleanup)(void*) noexcept, void* context);
-
-struct RawExport
-{
-    std::shared_ptr<ModuleFramework::ExportGroup> group;
-    void* object = nullptr;
-    ModuleFramework::ActiveCall guard;
-};
-
-class ExportGroup final
+class ExportGroup
 {
 public:
-    ExportGroup(std::shared_ptr<ModuleFramework::RegisteredModule> module,
-                void (*cleanup)(void*) noexcept, void* context) noexcept;
-
+    class Registration;
     ExportGroup(const ModuleFramework::ExportGroup&) = delete;
     ModuleFramework::ExportGroup& operator=(const ModuleFramework::ExportGroup&) = delete;
 
-    void Cleanup() noexcept;
-    const std::shared_ptr<ModuleFramework::RegisteredModule>& getModule() const noexcept;
+protected:
+    ExportGroup() = default;
+    virtual ~ExportGroup();
 
 private:
-    std::shared_ptr<ModuleFramework::RegisteredModule> module;
-    void (*cleanup)(void*) noexcept;
-    void* context;
+    virtual void cleanup() noexcept = 0;
+    std::weak_ptr<ModuleFramework::ExportGroup::Registration> registration;
+};
+
+// Intrusive links are embedded in the nonmovable exports.
+class ExportLink
+{
+public:
+    ExportLink(const ModuleFramework::ExportLink&) = delete;
+    ModuleFramework::ExportLink& operator=(const ModuleFramework::ExportLink&) = delete;
+
+    void insert(ModuleFramework::ExportLink*& head) noexcept;
+    void detach() noexcept;
+    virtual void invalidate() noexcept = 0;
+
+protected:
+    explicit ExportLink(std::shared_ptr<ModuleFramework::ExportGroup::Registration> group) noexcept;
+    ~ExportLink();
+    void rebind(std::shared_ptr<ModuleFramework::ExportGroup::Registration> destination) noexcept;
+    const std::shared_ptr<ModuleFramework::RegisteredModule>& getModule() const noexcept;
+    bool sameModule(const std::shared_ptr<ModuleFramework::ExportGroup::Registration>& other) const noexcept;
+
+    std::shared_ptr<ModuleFramework::ExportGroup::Registration> group;
+
+private:
+    ModuleFramework::ExportLink** previous = nullptr;
+    ModuleFramework::ExportLink* next = nullptr;
+};
+
+std::shared_ptr<ModuleFramework::ExportGroup::Registration> createExportGroup(
+    const std::shared_ptr<ModuleFramework::RegisteredModule>& module,
+    ModuleFramework::ExportGroup& owner);
+
+struct RawExport
+{
+    std::shared_ptr<ModuleFramework::ExportGroup::Registration> group;
+    void* object = nullptr;
+    ModuleFramework::ActiveCall guard;
 };
 }

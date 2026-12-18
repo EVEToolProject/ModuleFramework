@@ -144,11 +144,11 @@ ModuleFramework::Result ModuleFramework::ModuleManager::reload(
 
 ModuleFramework::RawExport ModuleFramework::ModuleManager::acquireExport(
     std::uint32_t id, ModuleFramework::Version required, const char* interfaceId,
-    void (*cleanup)(void*) noexcept, void* context)
+    ModuleFramework::ExportGroup& consumer)
 {
     const auto found = this->state->modules.find(id);
     if (this->state->destroying || found == this->state->modules.end())
         return {};
 
-    return found->second->acquireExport(required, interfaceId, cleanup, context);
+    return found->second->acquireExport(required, interfaceId, consumer);
 }

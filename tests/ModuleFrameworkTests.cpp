@@ -8,6 +8,7 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <dlfcn.h>
 #include <iostream>
 #include <thread>
@@ -234,34 +235,58 @@ bool testAccessLock()
     return ::check(!exclusive && !shared, "shutdown remains blocked after releasing active calls");
 }
 
+struct TestConsumer : public ModuleFramework::ExportGroup
+{
+    TestConsumer() = default;
+    int cleanups = 0;
+    std::function<void()> onCleanup;
+
+    void cleanup() noexcept override
+    {
+        ++this->cleanups;
+        if (this->onCleanup)
+            this->onCleanup();
+    }
+};
+
+template<class Interface>
+bool invalidated(ModuleFramework::Export<Interface>& entry)
+{
+    if (entry)
+        return false;
+    try
+    {
+        (void)entry.acquire();
+    }
+    catch (const ModuleFramework::InvalidExportAccess&)
+    {
+        return true;
+    }
+    return false;
+}
+
 bool testExports(ModuleFramework::ModuleManager& manager)
 {
-    struct CleanupContext
-    {
-        std::unique_ptr<ModuleFramework::Export<::ITestExport>> first;
-        bool denied = false;
-    } context{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* pointer) noexcept {
-        auto& context = *static_cast<CleanupContext*>(pointer);
-        context.denied = !context.first->acquire();
-        context.first.reset();
-    }, &context)};
-
-    int refused = 0;
-    auto second = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, [](void* context) noexcept {
-        ++*static_cast<int*>(context);
-    }, &refused);
-
-    if (!context.first || !second)
+    ::TestConsumer firstGroup;
+    ::TestConsumer secondGroup;
+    auto first = manager.acquire<::ITestExport>(::testId, {1, 0}, firstGroup);
+    auto second = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, secondGroup);
+    bool denied = false;
+    firstGroup.onCleanup = [&] {
+        denied = !first->acquire();
+        first.reset();
+    };
+    if (!first || !second)
         return false;
     {
-        auto firstAccess = context.first->acquire();
+        auto firstAccess = first->acquire();
         auto secondAccess = second->acquire();
         if (!::check(firstAccess && secondAccess && firstAccess.call<&::ITestExport::value>() == 42
                      && secondAccess.call<&::ISecondTestExport::otherValue>() == 17,
                      "one access permits multiple typed calls")
             || !::check(!manager.unload(::testId).ok && !manager.reload(::testId).ok,
                         "active accesses block unload and reload")
-            || !::check(refused == 0, "blocked unload does not call cleanup"))
+            || !::check(firstGroup.cleanups == 0 && secondGroup.cleanups == 0, "blocked unload does not call cleanup"))
             return false;
 
         secondAccess.revoke();
@@ -270,16 +295,13 @@ bool testExports(ModuleFramework::ModuleManager& manager)
             return false;
     }
 
-    if (!::check(!manager.unload(::testId).ok && manager.isLoaded(::testId) && refused == 1,
-                 "cleanup refusal blocks unload")
-        || !::check(context.denied && !context.first, "exclusive cleanup blocks new access")
-        || !::check(static_cast<bool>(second->acquire()), "refusing export remains usable"))
-        return false;
-
-    second.reset();
-    if (!::check(manager.unload(::testId).ok, "unload after consumer release")
-        || !::check(manager.load(::testId).ok, "load after export cleanup")
-        || !::check(!context.first, "old export remains invalid after reload"))
+    if (!::check(manager.unload(::testId).ok && !manager.isLoaded(::testId),
+                 "a retained export does not block unload")
+        || !::check(denied && !first && firstGroup.cleanups == 1 && secondGroup.cleanups == 1,
+                    "exclusive cleanup blocks new access")
+        || !::check(::invalidated(*second), "retained export throws on acquisition")
+        || !::check(manager.load(::testId).ok && ::invalidated(*second),
+                    "reload cannot revive a stale export"))
         return false;
 
     static_assert(!std::is_default_constructible_v<ModuleFramework::Export<::ITestExport>>);
@@ -294,11 +316,8 @@ bool testExports(ModuleFramework::ModuleManager& manager)
 
     static_assert(!std::is_constructible_v<ModuleFramework::Export<::ITestExport>,
                   std::shared_ptr<ModuleFramework::ExportGroup>, ::ITestExport*>);
-    if (!::check(!manager.acquire<::ITestExport>(::testId, {1, 0}, nullptr, nullptr),
-                 "missing cleanup returns a null pointer"))
-        return false;
-    auto exported = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
-    if (!::check(exported && !exported->createExport(nullptr, nullptr), "invalid clone returns null"))
+    auto exported = manager.acquire<::ITestExport>(::testId, {1, 0}, secondGroup);
+    if (!::check(exported && *exported && !*second, "consumer can acquire a fresh export"))
         return false;
     auto access = exported->acquire();
     auto other = exported->acquire();
@@ -315,7 +334,7 @@ bool testExports(ModuleFramework::ModuleManager& manager)
     }
     catch (const ModuleFramework::InvalidExportAccess&) {}
 
-    exported = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+    exported = manager.acquire<::ITestExport>(::testId, {1, 0}, secondGroup);
     if (!exported)
         return false;
     auto alive = exported->acquire();
@@ -337,115 +356,92 @@ bool testExports(ModuleFramework::ModuleManager& manager)
 
 bool testExportGroups(ModuleFramework::ModuleManager& manager)
 {
-    struct Consumer
-    {
-        std::unique_ptr<ModuleFramework::Export<::ITestExport>> root;
-        std::vector<std::unique_ptr<ModuleFramework::Export<::ISecondTestExport>>> children;
-        int cleanups = 0;
-    } consumer{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
-        auto& consumer = *static_cast<Consumer*>(context);
-        ++consumer.cleanups;
-        consumer.root.reset();
-        consumer.children.clear();
-    }, &consumer), {}, 0};
-
-    {
-        if (!consumer.root)
-            return false;
-        auto access = consumer.root->acquire();
-        if (!::check(access && access.call<&::ITestExport::value>() == 42, "scalar call"))
-            return false;
-        consumer.children = access.call<&::ITestExport::children>();
-        auto child = access.call<&::ITestExport::child>();
-        auto reference = access.call<&::ITestExport::childReference>();
-        if (!child || !reference)
-            return false;
-        consumer.children.push_back(child->createExport());
-        if (!::check(consumer.children.size() == 4 && consumer.children.front()
-                     && !consumer.children[1] && consumer.children[2]
-                     && consumer.children.back() && consumer.children.front()->acquire()
-                     && consumer.children.back()->acquire() && child->acquire() && reference->acquire(),
-                     "typed child results"))
-            return false;
-    }
-
-    consumer.root.reset();
-    if (!::check(manager.unload(::testId).ok && consumer.cleanups == 1 && consumer.children.empty(),
-                 "one cleanup for all remaining children")
-        || !::check(manager.load(::testId).ok, "load after grouped cleanup"))
+    ::TestConsumer source;
+    ::TestConsumer destination;
+    ::TestConsumer separate;
+    auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, source);
+    auto other = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, source);
+    if (!root || !other)
         return false;
-
-    int unusedCleanups = 0;
-    {
-        auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
-            ++*static_cast<int*>(context);
-        }, &unusedCleanups);
-        if (!root)
-            return false;
-        auto access = root->acquire();
-        if (!::check(static_cast<bool>(access), "temporary root access"))
-            return false;
-        auto child = access.call<&::ITestExport::child>();
-        root.reset();
-        child.reset();
-    }
-    if (!::check(manager.unload(::testId).ok && unusedCleanups == 0, "expired group needs no cleanup")
-        || !::check(manager.load(::testId).ok, "load after expired group"))
-        return false;
-
-    int sourceCalls = 0;
-    int destinationCalls = 0;
-    auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
-        ++*static_cast<int*>(context);
-    }, &sourceCalls);
-    if (!root)
-        return false;
+    auto children = root->acquire().call<&::ITestExport::children>();
     auto child = root->acquire().call<&::ITestExport::child>();
-    if (!child)
+    auto reference = root->acquire().call<&::ITestExport::childReference>();
+    if (!::check(children.size() == 3 && children[0] && !children[1] && children[2]
+                 && child && reference && reference->acquire().call<&::ISecondTestExport::otherValue>() == 17,
+                 "typed child results preserve null positions"))
         return false;
+
     auto clone = child->createExport();
-    auto independent = child->createExport([](void* context) noexcept {
-        ++*static_cast<int*>(context);
-    }, &destinationCalls);
+    auto independent = child->createExport(destination);
     if (!clone || !independent)
         return false;
     {
         auto access = child->acquire();
-        if (!::check(!child->split([](void*) noexcept {}, nullptr) && !child->changeGroup(*independent),
+        if (!::check(access && !child->split(separate) && !child->changeGroup(*independent),
                      "live access prevents group change and split"))
             return false;
     }
-    if (!::check(child->changeGroup(*independent) && clone->split([](void*) noexcept {}, nullptr),
-                 "individual group change and split")
-        || !::check(root->changeGroup(*independent), "cross-interface group change")
-        || !::check(!manager.unload(::testId).ok && sourceCalls == 0 && destinationCalls == 1,
-                     "only remaining groups receive cleanup"))
-        return false;
-    root.reset();
-    child.reset();
-    clone.reset();
-    independent.reset();
-    if (!::check(manager.reload(::testId).ok, "load after group transfer"))
+    if (!::check(child->changeGroup(*independent) && clone->split(separate)
+                 && root->changeGroup(*independent), "transfer and split across interface types"))
         return false;
 
-    struct CleanupOrder
-    {
-        std::unique_ptr<ModuleFramework::Export<::ITestExport>> source;
-        std::unique_ptr<ModuleFramework::Export<::ISecondTestExport>> destination;
-        int sourceCalls = 0;
-        int destinationCalls = 0;
-    } order{manager.acquire<::ITestExport>(::testId, {1, 0}, [](void* context) noexcept {
-        auto& order = *static_cast<CleanupOrder*>(context);
-        ++order.sourceCalls;
-        order.destination.reset();
-        order.source.reset();
-    }, &order),
-    manager.acquire<::ISecondTestExport>(::testId, {1, 0}, [](void* context) noexcept {
-        ++static_cast<CleanupOrder*>(context)->destinationCalls;
-    }, &order)};
-    if (!::check(manager.unload(::testId).ok && order.sourceCalls == 1 && order.destinationCalls == 0,
-                 "earlier cleanup can expire a later group")
-        || !::check(manager.load(::testId).ok, "load after cross-group cleanup"))
+    bool lastSawLiveExports = false;
+    source.onCleanup = [&] { children.clear(); };
+    separate.onCleanup = [&] {
+        lastSawLiveExports = *root && *other && *clone && *reference && *independent && *child;
+    };
+    if (!::check(manager.reload(::testId).ok && source.cleanups == 1 && destination.cleanups == 1
+                 && separate.cleanups == 1 && children.empty() && lastSawLiveExports,
+                 "all cleanup callbacks precede forced invalidation")
+        || !::check(::invalidated(*root) && ::invalidated(*other) && ::invalidated(*clone)
+                    && ::invalidated(*child) && ::invalidated(*reference) && ::invalidated(*independent),
+                    "invalidate all retained exports including child results"))
+        return false;
+
+    auto original = std::make_unique<::TestConsumer>();
+    auto target = std::make_unique<::TestConsumer>();
+    auto transferred = manager.acquire<::ITestExport>(::testId, {1, 0}, *original);
+    auto anchor = manager.acquire<::ISecondTestExport>(::testId, {1, 0}, *target);
+    if (!transferred || !anchor)
+        return false;
+    auto retained = transferred->createExport();
+    if (!retained || !transferred->changeGroup(*anchor))
+        return false;
+    original.reset();
+    if (!::check(::invalidated(*retained) && *transferred && transferred->acquire(),
+                 "transfer unlinks the export from the original consumer"))
+        return false;
+    target.reset();
+    if (!::check(::invalidated(*transferred) && ::invalidated(*anchor),
+                 "new consumer tracks transferred and original exports"))
+        return false;
+
+    auto temporary = std::make_unique<::TestConsumer>();
+    auto escaped = manager.acquire<::ITestExport>(::testId, {1, 0}, *temporary);
+    if (!escaped)
+        return false;
+    auto held = escaped->acquire();
+    temporary.reset();
+    if (!::check(!held && ::invalidated(*escaped) && manager.reload(::testId).ok,
+                 "consumer destruction revokes access and detaches surviving export"))
+        return false;
+
+    ::TestConsumer earlier;
+    auto later = std::make_unique<::TestConsumer>();
+    auto left = manager.acquire<::ITestExport>(::testId, {1, 0}, earlier);
+    auto right = manager.acquire<::ITestExport>(::testId, {1, 0}, *later);
+    if (!left || !right)
+        return false;
+    earlier.onCleanup = [&] { later.reset(); };
+    if (!::check(manager.reload(::testId).ok && earlier.cleanups == 1 && !later
+                 && ::invalidated(*left) && ::invalidated(*right),
+                 "earlier cleanup can destroy a later consumer"))
+        return false;
+
+    ::TestConsumer expired;
+    auto released = manager.acquire<::ITestExport>(::testId, {1, 0}, expired);
+    released.reset();
+    if (!::check(manager.reload(::testId).ok && expired.cleanups == 0, "empty groups expire"))
         return false;
 
     // Independent consumers can register groups concurrently; manager topology is stable.
@@ -455,9 +451,11 @@ bool testExportGroups(ModuleFramework::ModuleManager& manager)
         workers.emplace_back([&] {
             for (int repeat = 0; repeat < 200; ++repeat)
             {
-                auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, [](void*) noexcept {}, nullptr);
+                ::TestConsumer initial;
+                ::TestConsumer target;
+                auto root = manager.acquire<::ITestExport>(::testId, {1, 0}, initial);
                 const bool available = root && static_cast<bool>(root->acquire());
-                if (!available || !root->split([](void*) noexcept {}, nullptr))
+                if (!available || !root->split(target))
                     success = false;
             }
         });

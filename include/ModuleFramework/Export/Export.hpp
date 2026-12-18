@@ -13,56 +13,56 @@
 namespace ModuleFramework
 {
 template<class Interface>
-class ModuleFramework::ModuleManager::Export
+class ModuleFramework::ModuleManager::Export final : private ModuleFramework::ExportLink
 {
 public:
     class Access;
 
     explicit Export(ModuleFramework::ModuleManager::AcquiredExport<Interface> acquired) noexcept
-        : object(acquired.object), group(std::move(acquired.group))
+        : ModuleFramework::ExportLink(std::move(acquired.group)), object(acquired.object)
     {
     }
 
     ~Export();
+
+    explicit operator bool() const noexcept { return this->object != nullptr; }
 
     Export(const ModuleFramework::ModuleManager::Export<Interface>&) = delete;
     ModuleFramework::ModuleManager::Export<Interface>& operator=(const ModuleFramework::ModuleManager::Export<Interface>&) = delete;
     Export(ModuleFramework::ModuleManager::Export<Interface>&&) = delete;
     ModuleFramework::ModuleManager::Export<Interface>& operator=(ModuleFramework::ModuleManager::Export<Interface>&&) = delete;
 
-    [[nodiscard]] typename ModuleFramework::ModuleManager::Export<Interface>::Access acquire() noexcept;
+    [[nodiscard]] typename ModuleFramework::ModuleManager::Export<Interface>::Access acquire();
 
     [[nodiscard]] std::unique_ptr<ModuleFramework::ModuleManager::Export<Interface>> createExport() const
     {
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
+        const auto guard = this->acquireGuard();
         if (!guard)
             return nullptr;
         return ModuleFramework::ModuleManager::makeExport(this->group, this->object);
     }
 
     [[nodiscard]] std::unique_ptr<ModuleFramework::ModuleManager::Export<Interface>> createExport(
-        void (*cleanup)(void*) noexcept, void* context) const
+        ModuleFramework::ExportGroup& consumer) const
     {
-        if (!cleanup)
-            return nullptr;
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
+        const auto guard = this->acquireGuard();
         if (!guard)
             return nullptr;
         return ModuleFramework::ModuleManager::makeExport(
-            ModuleFramework::createExportGroup(this->group->getModule(), cleanup, context), this->object);
+            ModuleFramework::createExportGroup(this->getModule(), consumer), this->object);
     }
 
-    bool split(void (*cleanup)(void*) noexcept, void* context)
+    bool split(ModuleFramework::ExportGroup& consumer)
     {
-        if (this->accesses || !cleanup)
+        if (this->accesses)
             return false;
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
+        const auto guard = this->acquireGuard();
         if (!guard)
             return false;
-        auto destination = ModuleFramework::createExportGroup(this->group->getModule(), cleanup, context);
+        auto destination = ModuleFramework::createExportGroup(this->getModule(), consumer);
         if (!destination)
             return false;
-        this->group = std::move(destination);
+        this->rebind(std::move(destination));
         return true;
     }
 
@@ -79,21 +79,22 @@ public:
         return source.changeGroupTo(this->group);
     }
 
-    bool changeGroupTo(const std::shared_ptr<ModuleFramework::ExportGroup>& destination)
+    bool changeGroupTo(const std::shared_ptr<ModuleFramework::ExportGroup::Registration>& destination)
     {
-        if (this->accesses || !destination
-            || this->group->getModule() != destination->getModule())
+        if (this->accesses || !this->sameModule(destination))
             return false;
-        const auto guard = ModuleFramework::acquireModuleAccess(this->group->getModule());
+        const auto guard = this->acquireGuard();
         if (!guard)
             return false;
-        this->group = destination;
+        this->rebind(destination);
         return true;
     }
 
 private:
-    Interface* const object;
-    std::shared_ptr<ModuleFramework::ExportGroup> group;
+    void invalidate() noexcept override;
+    ModuleFramework::ActiveCall acquireGuard() const;
+
+    Interface* object;
     typename ModuleFramework::ModuleManager::Export<Interface>::Access* accesses = nullptr;
 };
 }
@@ -101,7 +102,7 @@ private:
 namespace ModuleFramework
 {
 template<class T>
-auto ModuleFramework::ModuleManager::wrapExportResult(const std::shared_ptr<ModuleFramework::ExportGroup>& group, T&& result)
+auto ModuleFramework::ModuleManager::wrapExportResult(const std::shared_ptr<ModuleFramework::ExportGroup::Registration>& group, T&& result)
 {
     if constexpr (std::is_pointer_v<std::remove_cvref_t<T>>
                   && ModuleFramework::IsExportedInterface<std::remove_pointer_t<std::remove_cvref_t<T>>>::value)
@@ -137,9 +138,9 @@ class ModuleFramework::ModuleManager::Export<Interface>::Access
 {
 public:
     Access() noexcept = default;
-    explicit Access(ModuleFramework::ModuleManager::Export<Interface>& owner) noexcept
+    explicit Access(ModuleFramework::ModuleManager::Export<Interface>& owner)
     {
-        this->guard = ModuleFramework::acquireModuleAccess(owner.group->getModule());
+        this->guard = owner.acquireGuard();
         if (!this->guard)
             return;
         this->owner = &owner;
@@ -199,7 +200,7 @@ private:
 };
 
 template<class Interface>
-typename ModuleFramework::ModuleManager::Export<Interface>::Access ModuleFramework::ModuleManager::Export<Interface>::acquire() noexcept
+typename ModuleFramework::ModuleManager::Export<Interface>::Access ModuleFramework::ModuleManager::Export<Interface>::acquire()
 {
     return typename ModuleFramework::ModuleManager::Export<Interface>::Access(*this);
 }
@@ -207,7 +208,24 @@ typename ModuleFramework::ModuleManager::Export<Interface>::Access ModuleFramewo
 template<class Interface>
 ModuleFramework::ModuleManager::Export<Interface>::~Export()
 {
+    this->invalidate();
+}
+
+template<class Interface>
+void ModuleFramework::ModuleManager::Export<Interface>::invalidate() noexcept
+{
     while (this->accesses)
         this->accesses->revoke();
+    this->detach();
+    this->object = nullptr;
+    this->group.reset();
+}
+
+template<class Interface>
+ModuleFramework::ActiveCall ModuleFramework::ModuleManager::Export<Interface>::acquireGuard() const
+{
+    if (!this->group)
+        throw ModuleFramework::InvalidExportAccess{};
+    return ModuleFramework::acquireModuleAccess(this->getModule());
 }
 }
